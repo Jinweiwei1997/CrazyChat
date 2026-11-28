@@ -861,14 +861,29 @@ namespace CrazyChat.Overlay
             if (requestWindowFocus)
                 _view?.GetComponent<TransparentOverlayWindow>()?.FocusForTextInput();
 
-            _refocusRoutine = StartCoroutine(RefocusInputNextFrame());
+            _refocusRoutine = StartCoroutine(RefocusInputAfterOpen(requestWindowFocus));
         }
 
-        IEnumerator RefocusInputNextFrame()
+        IEnumerator RefocusInputAfterOpen(bool retryWindowFocus)
         {
-            yield return null;
-            if (!HasKeyboardFocus)
+            // Keyboard open often races Windows FG lock; soft-retry a few frames, then Activate anyway.
+            const int maxSoftTries = 4;
+            for (var i = 0; i < maxSoftTries; i++)
+            {
                 yield return null;
+                if (!IsOpen || _input == null || !_input.gameObject.activeInHierarchy)
+                {
+                    _refocusRoutine = null;
+                    yield break;
+                }
+
+                if (HasKeyboardFocus)
+                    break;
+
+                if (retryWindowFocus)
+                    _view?.GetComponent<TransparentOverlayWindow>()?.FocusForTextInput();
+            }
+
             _refocusRoutine = null;
             if (!IsOpen || _input == null || !_input.gameObject.activeInHierarchy)
                 yield break;

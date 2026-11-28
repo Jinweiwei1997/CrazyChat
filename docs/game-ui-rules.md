@@ -44,6 +44,7 @@
 
 - 禁止 `AttachThreadInput`、Join 他进程输入队列、hardSteal/forceSteal，以及在 `Update`/悬停循环里高频 `SetForegroundWindow`。
 - 仅允许软抢前台：打开聊天（或其它需键盘面板）、鼠标悬停进入可交互 UI（限频 ≥0.75s）。
+- 软抢可含极短 Alt 解锁与开聊后短重试；仍禁止 `AttachThreadInput`。
 - 聊天打开期间 `SetUiCaptureLatch(true)`，关闭时清除；软抢失败仍可靠 latch 点击输入，不得再加 `AttachThreadInput`。
 - 前台切到其它应用（曾获键盘前台后失焦，或开聊 settle 后 `OnApplicationFocus(false)`）→ 自动 `Hide` 聊天，不要只 `ReleaseInputFocus`。
 

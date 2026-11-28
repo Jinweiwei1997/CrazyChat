@@ -98,9 +98,21 @@ namespace CrazyChat.Overlay
         static extern IntPtr SetFocus(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll")]
         static extern short GetAsyncKeyState(int vKey);
 
         const int VkLButton = 0x01;
+        const byte VkMenu = 0x12;
+        const uint KeyeventfKeyup = 0x0002;
+        const int SwShow = 5;
 
 
         [StructLayout(LayoutKind.Sequential)]
@@ -304,8 +316,27 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            SetForegroundWindow(_hwnd);
+            // Plain SetForegroundWindow often fails when another app's edit has focus and we only
+            // saw keys via GetAsyncKeyState (double-Ctrl). Alt tap unlocks FG without AttachThreadInput.
+            ShowWindow(_hwnd, SwShow);
+            BringWindowToTop(_hwnd);
+            if (!SetForegroundWindow(_hwnd) || GetForegroundWindow() != _hwnd)
+            {
+                SoftUnlockForegroundViaAlt();
+                BringWindowToTop(_hwnd);
+                SetForegroundWindow(_hwnd);
+            }
+
             SetFocus(_hwnd);
+        }
+
+        /// <summary>
+        /// Brief Alt down/up so Windows allows SetForegroundWindow. Not AttachThreadInput.
+        /// </summary>
+        static void SoftUnlockForegroundViaAlt()
+        {
+            keybd_event(VkMenu, 0, 0, UIntPtr.Zero);
+            keybd_event(VkMenu, 0, KeyeventfKeyup, UIntPtr.Zero);
         }
 #endif
         IEnumerator Start()

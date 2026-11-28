@@ -24,6 +24,8 @@ alwaysApply: true
 
 其它路径（发送后重聚焦、`ClaimInteractionFocus` 等）同样只能软抢，不得硬抢。
 
+软抢允许：失败时用极短 Alt 点按解锁前台（`keybd_event`），以及开聊后若干帧内重试。仍禁止 `AttachThreadInput`。
+
 ## 聊天与焦点
 
 - 聊天打开期间用 `SetUiCaptureLatch(true)`（或等价）保持可点，关闭时清掉。
