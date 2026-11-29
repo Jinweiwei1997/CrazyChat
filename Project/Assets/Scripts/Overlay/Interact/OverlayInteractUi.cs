@@ -13,6 +13,9 @@ namespace CrazyChat.Overlay.Interact
         const float AvatarGap = 6f;
         const int SelfFishSlot = 0;
         const int SelfQteSlot = 1;
+        const int TestMessageSlot = 1;
+        const int PickerSlot = 2;
+        const int TestFishSlot = 3;
 
         FriendOverlayView _view;
         OverlayInteractService _service;
@@ -23,7 +26,7 @@ namespace CrazyChat.Overlay.Interact
         RectTransform _ringRt;
         readonly Image[] _slotBg = new Image[SlotCount];
         readonly Text[] _slotLabels = new Text[SlotCount];
-        readonly IOverlayInteractAction[] _slotActions = new IOverlayInteractAction[SlotCount];
+        OverlayInteractPicker _picker;
         int _hoverSlot = -1;
         ulong _openFor;
         float _nextUse;
@@ -88,7 +91,15 @@ namespace CrazyChat.Overlay.Interact
             _slotBg[index] = slot;
 
             var capturedIndex = index;
-            slot.gameObject.AddComponent<Button>().onClick.AddListener(() => UseSlot(capturedIndex));
+            if (index == PickerSlot)
+            {
+                _picker = slot.gameObject.AddComponent<OverlayInteractPicker>();
+                _picker.Bind(parent, OverlayInteractCatalog.All, _view.Settings, OnPickerReleased);
+            }
+            else
+            {
+                slot.gameObject.AddComponent<Button>().onClick.AddListener(() => UseSlot(capturedIndex));
+            }
             OverlayHoverRelay.Bind(slot.gameObject,
                 () => HoverEnterSlot(capturedIndex),
                 () => HoverLeaveSlot(capturedIndex));
@@ -121,31 +132,25 @@ namespace CrazyChat.Overlay.Interact
                 return;
             }
 
-            var actions = OverlayInteractCatalog.All;
             var theme = _view != null && _view.Settings != null ? _view.Settings.SettingsTheme : 1;
-            var testFish = ShowTestFriendFish && actions.Count < SlotCount;
-            var actionCount = Mathf.Min(actions.Count, testFish ? SlotCount - 1 : SlotCount);
-            var count = actionCount + (testFish ? 1 : 0);
-            for (var i = 0; i < SlotCount; i++)
+            var testFish = ShowTestFriendFish;
+            // Keep the existing anchors for the test button, former firework button and fishing.
+            var count = testFish ? TestFishSlot + 1 : PickerSlot + 1;
+            HideSlot(0);
+            PlaceSlot(TestMessageSlot, count);
+            ApplySlotVisual(TestMessageSlot, true, "测试", false, theme);
+            PlaceSlot(PickerSlot, count);
+            var remembered = _picker.RememberedAction;
+            ApplySlotVisual(PickerSlot, true, remembered != null ? "交互\n" + remembered.Label : "交互", false, theme);
+            _picker.ApplyTheme(theme);
+            if (testFish)
             {
-                if (i < actionCount)
-                {
-                    _slotActions[i] = actions[i];
-                    PlaceSlot(i, count);
-                    ApplySlotVisual(i, true, ShortSlotLabel(actions[i].Label), selected: false, theme);
-                }
-                else if (testFish && i == actionCount)
-                {
-                    _slotActions[i] = null;
-                    PlaceSlot(i, count);
-                    var fishingOn = _fishing != null && _fishing.IsAvatarFishing(_openFor);
-                    ApplySlotVisual(i, true, "钓鱼", fishingOn, theme);
-                }
-                else
-                {
-                    _slotActions[i] = null;
-                    HideSlot(i);
-                }
+                PlaceSlot(TestFishSlot, count);
+                ApplySlotVisual(TestFishSlot, true, "钓鱼", _fishing != null && _fishing.IsAvatarFishing(_openFor), theme);
+            }
+            else
+            {
+                HideSlot(TestFishSlot);
             }
         }
 
@@ -165,7 +170,6 @@ namespace CrazyChat.Overlay.Interact
             var count = testMode ? 2 : 1;
             for (var i = 0; i < SlotCount; i++)
             {
-                _slotActions[i] = null;
                 if (i == SelfFishSlot)
                 {
                     PlaceSlot(i, count);
@@ -233,14 +237,6 @@ namespace CrazyChat.Overlay.Interact
             }
         }
 
-        static string ShortSlotLabel(string label)
-        {
-            if (string.IsNullOrEmpty(label)) return string.Empty;
-            if (label.Length <= 3) return label;
-            if (label.StartsWith("测试")) return "测试";
-            return label.StartsWith("扔") && label.Length > 1 ? label.Substring(1) : label;
-        }
-
         public void ApplySkin() => RefreshSlots();
 
         public void Sync()
@@ -266,7 +262,7 @@ namespace CrazyChat.Overlay.Interact
 
         public void NotifyChipHoverEnter(ulong friendId)
         {
-            if (friendId == 0) return;
+            if (friendId == 0 || _picker.IsPressed) return;
             _hoverChip = true;
             _hideAt = -1f;
             if (_ring != null && _ring.activeSelf && _openFor == friendId)
@@ -295,7 +291,7 @@ namespace CrazyChat.Overlay.Interact
 
         void LateUpdate()
         {
-            if (_view == null) return;
+            if (_view == null || _picker.IsPressed) return;
 
             if (_ring != null && _ring.activeSelf && _view.TryGetChip(_openFor, out var openChip) && openChip != null)
             {
@@ -357,15 +353,19 @@ namespace CrazyChat.Overlay.Interact
         {
             _showAt = -1f;
             _pendingId = 0;
-            _view?.HideSettings();
+            if (!_view.TryGetChip(friendId, out var chip) || chip == null)
+            {
+                HideMenu();
+                return;
+            }
+            _view.HideSettings();
             _openFor = friendId;
-            _selfMode = _view != null && _view.LocalChip != null && _view.LocalChip.SteamId == friendId;
+            _selfMode = _view.LocalChip != null && _view.LocalChip.SteamId == friendId;
             _hoverSlot = -1;
             RefreshSlots();
             if (_ring != null)
             {
-                if (_view.TryGetChip(friendId, out var chip) && chip != null)
-                    PlaceRing(chip.FollowPosition, _view.Settings != null ? _view.Settings.Scale : 1f);
+                PlaceRing(chip.FollowPosition, _view.Settings != null ? _view.Settings.Scale : 1f);
                 _ring.SetActive(true);
                 _ring.transform.SetAsLastSibling();
             }
@@ -386,20 +386,24 @@ namespace CrazyChat.Overlay.Interact
                 return;
             }
 
-            if (IsTestFriendFishSlot(index))
-            {
+            if (index == TestFishSlot && ShowTestFriendFish)
                 UseTestFriendFish();
-                return;
-            }
-
-            Use(_slotActions[index]);
+            else if (index == TestMessageSlot)
+                Use(OverlayInteractCatalog.TestMessage);
         }
 
-        bool IsTestFriendFishSlot(int index)
+        void OnPickerReleased(IOverlayInteractAction action)
         {
-            if (!ShowTestFriendFish) return false;
-            var actionCount = Mathf.Min(OverlayInteractCatalog.All.Count, SlotCount - 1);
-            return index == actionCount;
+            if (action == null || _openFor == 0 || _selfMode)
+            {
+                HideMenu();
+                return;
+            }
+            _view.Settings?.SetLastInteractActionId(action.Id);
+            Use(action);
+            RefreshSlots();
+            // Give hover one update to return to the button after the list closes.
+            ScheduleHide();
         }
 
         void UseTestFriendFish()
@@ -445,14 +449,14 @@ namespace CrazyChat.Overlay.Interact
 
             var cooldown = _view.Config != null ? Mathf.Max(0f, _view.Config.interactCooldown) : 0.1f;
             _nextUse = Time.unscaledTime + cooldown;
-            if (action.Id == "test_message")
+            if (action == OverlayInteractCatalog.TestMessage)
             {
                 _view.SimulateIncomingChat(_openFor);
                 return;
             }
 
             action.Play(_fx, _view.LocalChip.FollowPosition, target.FollowPosition);
-            if (action.Id == "tomato")
+            if (action.Id == TomatoInteractAction.ActionId)
                 _view.ApplyTomatoTapCost();
 
             if (_service != null)
@@ -466,10 +470,30 @@ namespace CrazyChat.Overlay.Interact
             var halfHeight = _ringRt.sizeDelta.y * scale * 0.5f;
             var bounds = FriendOverlayView.OverlayPixelSize;
             position.x = Mathf.Max(ButtonSize * scale * 0.5f, position.x);
-            position.y = Mathf.Clamp(position.y, halfHeight, Mathf.Max(halfHeight, bounds.y - halfHeight));
+            var bottom = halfHeight;
+            var top = bounds.y - halfHeight;
+            if (!_selfMode)
+            {
+                // Slot zero is hidden on friends. Only the visible buttons need screen space.
+                var lastSlot = ShowTestFriendFish ? TestFishSlot : PickerSlot;
+                bottom = (ButtonSize * 0.5f - _slotBg[lastSlot].rectTransform.anchoredPosition.y) * scale;
+                top = bounds.y - (_slotBg[TestMessageSlot].rectTransform.anchoredPosition.y + ButtonSize * 0.5f) * scale;
+                var actionCount = OverlayInteractCatalog.All.Count;
+                var row = OverlayInteractPicker.RowHeight * scale;
+                // An oversized popup fits itself; keep the unopened menu beside its avatar.
+                if ((actionCount + 1) * row <= bounds.y)
+                {
+                    var entryOffset = _slotBg[PickerSlot].rectTransform.anchoredPosition.y * scale;
+                    var entryY = Mathf.Clamp(position.y + entryOffset, (actionCount - 0.5f) * row, bounds.y - 1.5f * row);
+                    position.y = entryY - entryOffset;
+                }
+            }
+            position.y = Mathf.Clamp(position.y, bottom, Mathf.Max(bottom, top));
             _ringRt.anchoredPosition = position;
             _ringRt.localScale = new Vector3(scale, scale, 1f);
         }
+
+        void OnDisable() => HideMenu();
 
         void OnDestroy()
         {

@@ -4,7 +4,8 @@ namespace CrazyChat.Overlay.Interact
 {
     public sealed class TomatoInteractAction : IOverlayInteractAction
     {
-        public string Id => "tomato";
+        internal const string ActionId = "tomato";
+        public string Id => ActionId;
 
         public string Label => "扔番茄";
 

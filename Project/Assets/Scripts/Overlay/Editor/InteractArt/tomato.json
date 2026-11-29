@@ -1,0 +1,20 @@
+{
+  "kind": "throw",
+  "seed": 6181,
+  "palette": {
+    "shadow": "#972638",
+    "middle": "#E34232",
+    "light": "#FFC093"
+  },
+  "sprites": [
+    {
+      "name": "flight", "shape": "tomato", "size": 128, "radius": 0.87, "roughness": 0.026, "grain": 0.024,
+      "accentPalette": { "shadow": "#315E37", "middle": "#5D963E", "light": "#A1C765" }
+    },
+    {
+      "name": "impact", "shape": "pulp", "size": 128, "radius": 0.90, "roughness": 0.12, "grain": 0.08,
+      "accentPalette": { "shadow": "#D18037", "middle": "#F0B75E", "light": "#FFE29A" }
+    },
+    { "name": "fleck", "shape": "droplet", "size": 64, "radius": 0.85, "roughness": 0, "grain": 0 }
+  ]
+}

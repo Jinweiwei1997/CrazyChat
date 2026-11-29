@@ -1,0 +1,18 @@
+{
+  "kind": "throw",
+  "seed": 4189,
+  "palette": {
+    "shadow": "#D48941",
+    "middle": "#FCD387",
+    "light": "#FFFEEC"
+  },
+  "sprites": [
+    { "name": "flight", "shape": "glow",  "size": 64,  "radius": 0.93, "roughness": 0, "grain": 0, "core": 0.54 },
+    { "name": "impact", "shape": "flash", "size": 128, "radius": 0.94, "roughness": 0, "grain": 0 },
+    {
+      "name": "fleck", "shape": "spark", "size": 64, "radius": 0.94, "roughness": 0, "grain": 0,
+      "palette": { "shadow": "#A8A8A8", "middle": "#EEEEEE", "light": "#FFFFFF" }
+    },
+    { "name": "trail", "shape": "glow",   "size": 64,  "radius": 0.90, "roughness": 0, "grain": 0, "core": 0.12 }
+  ]
+}

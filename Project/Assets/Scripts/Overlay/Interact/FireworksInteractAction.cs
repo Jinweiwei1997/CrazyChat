@@ -4,7 +4,8 @@ namespace CrazyChat.Overlay.Interact
 {
     public sealed class FireworksInteractAction : IOverlayInteractAction
     {
-        public string Id => "fireworks";
+        internal const string ActionId = "fireworks";
+        public string Id => ActionId;
 
         public string Label => "放烟花";
 
@@ -12,7 +13,7 @@ namespace CrazyChat.Overlay.Interact
         {
             if (fx != null)
             {
-                fx.PlayFireworks(from, to);
+                fx.PlayFireworks(from);
             }
         }
     }

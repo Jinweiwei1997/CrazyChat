@@ -1,0 +1,14 @@
+{
+  "kind": "throw",
+  "seed": 731,
+  "palette": {
+    "shadow": "#7194AB",
+    "middle": "#D4E4ED",
+    "light": "#FFFEFB"
+  },
+  "sprites": [
+    { "name": "flight", "shape": "sphere", "size": 256, "radius": 0.86, "roughness": 0.08, "grain": 0.18 },
+    { "name": "impact", "shape": "splat",  "size": 256, "radius": 0.67, "roughness": 0.24, "grain": 0.23 },
+    { "name": "fleck",  "shape": "shard",  "size": 64,  "radius": 0.74, "roughness": 0.16, "grain": 0.16 }
+  ]
+}

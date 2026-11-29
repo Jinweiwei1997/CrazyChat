@@ -7,14 +7,18 @@ namespace CrazyChat.Overlay.Interact
     /// </summary>
     public static class OverlayInteractCatalog
     {
+        // 按住「交互」时从上到下排列，接收端用同一份目录按 ID 查找。
         static readonly IOverlayInteractAction[] Actions =
         {
+            new FireworksInteractAction(),
             new TomatoInteractAction(),
-            new TestMessageInteractAction(),
-            new FireworksInteractAction()
+            new SnowballInteractAction()
         };
 
         public static IReadOnlyList<IOverlayInteractAction> All => Actions;
+
+        // 独立的本机测试按钮不占用选择器的动作行。
+        public static readonly TestMessageInteractAction TestMessage = new TestMessageInteractAction();
 
         public static bool TryGet(string id, out IOverlayInteractAction action)
         {

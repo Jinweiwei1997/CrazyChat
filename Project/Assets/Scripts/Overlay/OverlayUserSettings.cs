@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using CrazyChat.Overlay.Interact;
 using UnityEngine;
 
 namespace CrazyChat.Overlay
@@ -20,6 +21,7 @@ namespace CrazyChat.Overlay
 
         public float Scale { get; private set; } = 1f;
         public float FireworkScale { get; private set; } = 1f;
+        public string LastInteractActionId { get; private set; } = FireworksInteractAction.ActionId;
         public bool AlwaysOnTop { get; private set; } = true;
         public bool DisableDrag { get; private set; }
         public bool FlipHorizontal { get; private set; }
@@ -227,6 +229,8 @@ namespace CrazyChat.Overlay
                 FireworkScale = !HasPrefsKey(json, "fireworkScale")
                     ? 1f
                     : Mathf.Clamp(data.fireworkScale, MinScale, MaxScale);
+                LastInteractActionId = OverlayInteractCatalog.TryGet(data.lastInteractActionId, out var lastAction)
+                    ? lastAction.Id : FireworksInteractAction.ActionId;
                 AlwaysOnTop = data.alwaysOnTop;
                 DisableDrag = data.disableDrag;
                 FlipHorizontal = data.flipHorizontal;
@@ -272,6 +276,7 @@ namespace CrazyChat.Overlay
             {
                 scale = Scale,
                 fireworkScale = FireworkScale,
+                lastInteractActionId = LastInteractActionId,
                 alwaysOnTop = AlwaysOnTop,
                 disableDrag = DisableDrag,
                 flipHorizontal = FlipHorizontal,
@@ -298,6 +303,13 @@ namespace CrazyChat.Overlay
         public void AddFireworkScale(float delta)
         {
             FireworkScale = Mathf.Clamp(Mathf.Round((FireworkScale + delta) * 10f) / 10f, MinScale, MaxScale);
+        }
+
+        public void SetLastInteractActionId(string id)
+        {
+            if (id == LastInteractActionId || !OverlayInteractCatalog.TryGet(id, out _)) return;
+            LastInteractActionId = id;
+            Save();
         }
 
         public void ResetScale()
@@ -453,6 +465,7 @@ namespace CrazyChat.Overlay
         {
             public float scale = 1f;
             public float fireworkScale = 1f;
+            public string lastInteractActionId;
             public bool alwaysOnTop = true;
             public bool disableDrag;
             public bool flipHorizontal;
