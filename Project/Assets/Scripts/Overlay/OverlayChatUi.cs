@@ -48,6 +48,7 @@ namespace CrazyChat.Overlay
         [SerializeField] GameObject _historyButton;
         [SerializeField] ScrollRect _scroll;
         [SerializeField] RectTransform _content;
+        RectTransform _messageRowsRoot;
         ulong _friendId;
         ChatMode _mode;
         int _compactStartIndex;
@@ -127,6 +128,11 @@ namespace CrazyChat.Overlay
 
         void Bind()
         {
+            _messageRowsRoot = new GameObject("MessageRows", typeof(RectTransform)).GetComponent<RectTransform>();
+            _messageRowsRoot.SetParent(_content, false);
+            _messageRowsRoot.pivot = Vector2.up;
+            Stretch(_messageRowsRoot);
+
             if (_backdrop != null)
             {
                 foreach (var graphic in _backdrop.GetComponentsInChildren<Graphic>(true))
@@ -508,6 +514,7 @@ namespace CrazyChat.Overlay
 
         void OnEnable()
         {
+            Canvas.preWillRenderCanvases += AlignMessageRowsToPixels;
             if (_chat != null && _chat.Store != null)
             {
                 _chat.Store.Changed += OnStoreChanged;
@@ -516,6 +523,7 @@ namespace CrazyChat.Overlay
 
         void OnDisable()
         {
+            Canvas.preWillRenderCanvases -= AlignMessageRowsToPixels;
             if (_chat != null && _chat.Store != null)
             {
                 _chat.Store.Changed -= OnStoreChanged;
@@ -1148,10 +1156,24 @@ namespace CrazyChat.Overlay
             }
         }
 
+        void AlignMessageRowsToPixels()
+        {
+            if (!IsOpen || _messageRowsRoot == null) return;
+
+            // This 1:1 screen-space overlay uses screen pixels as world coordinates.
+            // Snap the rows after scrolling and avatar follow, leaving ScrollRect's position untouched.
+            var rect = _content.rect;
+            var topLeft = _content.TransformPoint(new Vector3(rect.xMin, rect.yMax));
+            topLeft.x = Mathf.Round(topLeft.x);
+            topLeft.y = Mathf.Round(topLeft.y);
+            if (_messageRowsRoot.position != topLeft)
+                _messageRowsRoot.position = topLeft;
+        }
+
         ChatRow CreateRow()
         {
             var go = new GameObject("Row", typeof(RectTransform));
-            go.transform.SetParent(_content, false);
+            go.transform.SetParent(_messageRowsRoot, false);
             var rt = (RectTransform)go.transform;
             rt.anchorMin = new Vector2(0f, 1f);
             rt.anchorMax = new Vector2(1f, 1f);
@@ -1179,6 +1201,8 @@ namespace CrazyChat.Overlay
             var text = PlaceAnchoredLabel(bubbleRt, "", 13, Color.white, TextAnchor.UpperLeft);
             text.horizontalOverflow = HorizontalWrapMode.Wrap;
             text.verticalOverflow = VerticalWrapMode.Overflow;
+            // Anchor glyph generation at the left edge even when the text box is an odd pixel width.
+            text.rectTransform.pivot = Vector2.up;
             Stretch(text.rectTransform);
             text.rectTransform.offsetMin = new Vector2(8f, 6f);
             text.rectTransform.offsetMax = new Vector2(-8f, -6f);
@@ -1246,7 +1270,8 @@ namespace CrazyChat.Overlay
             var windowWidth = _mode == ChatMode.History ? HistoryWidth : ChatWidth;
             var maxWidth = Mathf.Min(BubbleMaxWidth, windowWidth - 24f);
             var quoteWidth = hasQuote ? row.Quote.preferredWidth + 16f : 0f;
-            var bubbleW = Mathf.Clamp(Mathf.Max(row.Text.preferredWidth + 16f, quoteWidth), 36f, maxWidth);
+            var preferredWidth = Mathf.Max(row.Text.preferredWidth + 16f, quoteWidth);
+            var bubbleW = Mathf.Clamp(Mathf.Ceil(preferredWidth), 36f, maxWidth);
             row.Bubble.raycastTarget = true;
             BindClick(row.Bubble, () => SetReplyTarget(msg));
             row.BubbleRt.anchorMin = row.BubbleRt.anchorMax = mine ? new Vector2(1f, 1f) : new Vector2(0f, 1f);
@@ -1262,7 +1287,7 @@ namespace CrazyChat.Overlay
                 16f,
                 row.Text.cachedTextGeneratorForLayout.GetPreferredHeight(text, genSettings) /
                 Mathf.Max(0.01f, row.Text.pixelsPerUnit));
-            var bubbleH = textH + 12f + quoteBlock;
+            var bubbleH = Mathf.Ceil(textH) + 12f + quoteBlock;
             row.BubbleRt.sizeDelta = new Vector2(bubbleW, bubbleH);
             return bubbleH + timeOffset;
         }
