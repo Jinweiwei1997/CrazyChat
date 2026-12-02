@@ -164,25 +164,27 @@ function heart(x, y, sprite, surface) {
   const gy = heartField(px, py + e) - heartField(px, py - e);
   const grad = Math.hypot(gx, gy) + 1e-5;
   // Approximate signed distance (negative inside) → positive edge for AA.
-  const edge = (-value / grad) * (r / scale) + sprite.roughness * surface.clumps * 0.015 * r;
-  const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, (px * px + py * py) * 0.55)));
-  const shine = clamp(1 - Math.hypot((px + 0.16) / 0.16, (py - 0.18) / 0.10));
-  const light = 0.32 + 0.36 * nz + 0.14 * py - 0.07 * px + 0.24 * smooth(shine);
+  const edge = (-value / grad) * (r / scale) + sprite.roughness * surface.clumps * 0.01 * r;
+  // Flat sticker lighting: mostly middle tone, tiny soft highlight.
+  const shine = clamp(1 - Math.hypot((px + 0.12) / 0.28, (py - 0.16) / 0.16));
+  const light = 0.52 + 0.10 * py + 0.18 * smooth(shine);
   return { edge, light };
 }
 
 function ring(x, y, sprite) {
-  // Soft annular wave for water-ripple stamps. `core` is the inner hole fraction of radius.
+  // Thin water-ripple stroke. `core` is the inner hole fraction of radius.
   const distance = Math.hypot(x, y) / sprite.radius;
   const inner = sprite.core;
   const mid = (1 + inner) * 0.5;
-  const half = Math.max(0.04, (1 - inner) * 0.5);
+  const half = Math.max(0.018, (1 - inner) * 0.5);
   const band = Math.abs(distance - mid) / half;
-  const opacity = smooth(clamp(1 - band));
+  // Sharper falloff than smoothstep so the ring stays a thin line.
+  const opacity = clamp(1 - band);
+  const opacitySoft = opacity * opacity * (3 - 2 * opacity);
   return {
-    edge: sprite.radius * (1 - distance),
-    opacity: opacity * 0.96,
-    light: 0.42 + 0.58 * opacity,
+    edge: sprite.radius * (1 - Math.abs(distance - mid)),
+    opacity: opacitySoft * 0.88,
+    light: 0.62 + 0.38 * opacitySoft,
   };
 }
 

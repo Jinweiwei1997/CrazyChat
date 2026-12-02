@@ -2,13 +2,13 @@
   "kind": "throw",
   "seed": 2145,
   "palette": {
-    "shadow": "#C2185B",
-    "middle": "#FF5C8A",
-    "light": "#FFC1D4"
+    "shadow": "#E84A7F",
+    "middle": "#FF7AA8",
+    "light": "#FFD0E0"
   },
   "sprites": [
-    { "name": "flight", "shape": "heart", "size": 192, "radius": 0.86, "roughness": 0.01, "grain": 0.02 },
-    { "name": "impact", "shape": "heart", "size": 192, "radius": 0.90, "roughness": 0.02, "grain": 0.02 },
-    { "name": "trail", "shape": "ring", "size": 256, "radius": 0.92, "roughness": 0, "grain": 0, "core": 0.78 }
+    { "name": "flight", "shape": "heart", "size": 192, "radius": 0.86, "roughness": 0, "grain": 0 },
+    { "name": "impact", "shape": "heart", "size": 192, "radius": 0.88, "roughness": 0, "grain": 0 },
+    { "name": "trail", "shape": "ring", "size": 384, "radius": 0.94, "roughness": 0, "grain": 0, "core": 0.90 }
   ]
 }
