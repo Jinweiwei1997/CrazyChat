@@ -37,4 +37,4 @@
 ### Task 3: Verify and finalize
 
 - [x] Static acceptance mapped below
-- [ ] `git-workflow` checkpoint / finalize on task files only
+- [x] `git-workflow` finalize — `7132a96` pushed to `origin/main`
