@@ -35,6 +35,7 @@ namespace CrazyChat.Overlay
         const float WindowInset = 8f;
         const float ReplyBarHeight = 26f;
         const float QuoteLine = 16f;
+        const int ReplyPreviewMaxChars = 5;
 
         FriendOverlayView _view;
         OverlayChatService _chat;
@@ -1412,7 +1413,7 @@ namespace CrazyChat.Overlay
                 return null;
             }
 
-            return Ellipsize(SingleLine(msg.replyText), 18);
+            return Ellipsize(SingleLine(msg.replyText), ReplyPreviewMaxChars);
         }
 
         void SetReplyTarget(OverlayChatMessage msg)
@@ -1484,7 +1485,7 @@ namespace CrazyChat.Overlay
             _replyBar.SetAsLastSibling();
             if (_replyQuote != null)
             {
-                _replyQuote.text = "回复 " + Ellipsize(SingleLine(_replyTarget.text), 18);
+                _replyQuote.text = "回复 " + Ellipsize(SingleLine(_replyTarget.text), ReplyPreviewMaxChars);
                 _replyQuote.color = OverlaySkin.ThemeMuted(CurrentTheme);
             }
         }
