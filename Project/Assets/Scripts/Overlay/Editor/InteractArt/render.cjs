@@ -146,28 +146,28 @@ function droplet(x, y, sprite) {
   return { edge: sprite.radius * edgeScale * (1 - distance), light };
 }
 
-function heartField(u, v) {
-  // Algebraic heart: negative inside. Cusp at the bottom when +y is up.
-  const a = u * u + v * v - 1;
-  return a * a * a - u * u * v * v * v;
+function smin(a, b, k) {
+  const h = clamp(0.5 + 0.5 * (b - a) / k);
+  return mix(b, a, h) - k * h * (1 - h);
 }
 
 function heart(x, y, sprite, surface) {
+  // Cute sticker heart: rounder lobes + a shorter tip (closer to emoji proportions).
   const r = sprite.radius;
-  // Larger scale shrinks the algebraic heart so both lobes and the tip stay on-canvas.
-  const scale = 1.28;
-  const px = (x / r) * scale;
-  const py = (y / r) * scale + 0.08;
-  const value = heartField(px, py);
-  const e = 0.003;
-  const gx = heartField(px + e, py) - heartField(px - e, py);
-  const gy = heartField(px, py + e) - heartField(px, py - e);
-  const grad = Math.hypot(gx, gy) + 1e-5;
-  // Approximate signed distance (negative inside) → positive edge for AA.
-  const edge = (-value / grad) * (r / scale) + sprite.roughness * surface.clumps * 0.01 * r;
-  // Flat sticker lighting: mostly middle tone, tiny soft highlight.
-  const shine = clamp(1 - Math.hypot((px + 0.12) / 0.28, (py - 0.16) / 0.16));
-  const light = 0.52 + 0.10 * py + 0.18 * smooth(shine);
+  const nx = (x / r) * 1.08;
+  const ny = (y / r) * 1.08 + 0.04;
+  const left = Math.hypot(nx + 0.28, (ny - 0.22) * 1.02) - 0.42;
+  const right = Math.hypot(nx - 0.28, (ny - 0.22) * 1.02) - 0.42;
+  const tipY = -0.62;
+  const topY = 0.18;
+  const t = clamp((ny - tipY) / (topY - tipY));
+  const halfW = 0.55 * Math.pow(t, 0.92);
+  const tip = Math.max(tipY - ny, ny - topY, Math.abs(nx) - halfW);
+  let d = smin(left, right, 0.07);
+  d = smin(d, tip, 0.12);
+  const edge = -d * r + sprite.roughness * surface.clumps * 0.008 * r;
+  const shine = clamp(1 - Math.hypot((nx + 0.09) / 0.24, (ny - 0.18) / 0.14));
+  const light = 0.58 + 0.05 * ny + 0.20 * smooth(shine);
   return { edge, light };
 }
 

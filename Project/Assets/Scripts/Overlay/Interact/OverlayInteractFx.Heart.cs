@@ -39,8 +39,8 @@ namespace CrazyChat.Overlay.Interact
             var viewport = ViewportSize();
             if (viewport.x < 1f || viewport.y < 1f) return;
             var chipSize = ChipSize();
-            // Smaller cute sticker, not a giant pink mass.
-            var diameter = Mathf.Min(chipSize * 0.95f, Mathf.Min(viewport.x, viewport.y) * 0.14f);
+            // Readable sticker size — larger than before, still below tomato/snow mass.
+            var diameter = Mathf.Min(chipSize * 1.45f, Mathf.Min(viewport.x, viewport.y) * 0.20f);
             var startRadius = diameter * 0.5f / HeartStartDepth;
             var origin = AvatarHead(throwerCenter);
             origin.x = Mathf.Clamp(origin.x, startRadius, viewport.x - startRadius);
@@ -144,8 +144,8 @@ namespace CrazyChat.Overlay.Interact
         {
             var pop = Mathf.SmoothStep(0f, 1f, t / 0.10f);
             shot.heart.rectTransform.sizeDelta = Vector2.one * (shot.diameter * (0.92f + 0.08f * pop));
-            // Cute stamp leaves quickly so thin ripples stay readable.
-            var heartFade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.12f, 0.42f, t));
+            // Keep the heart readable a bit longer; ripples stay compact around it.
+            var heartFade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.28f, 0.62f, t));
             var heartColor = Color.white;
             heartColor.a = 1f - heartFade;
             shot.heart.color = heartColor;
@@ -156,15 +156,15 @@ namespace CrazyChat.Overlay.Interact
             {
                 var ring = shot.ripples[i];
                 if (ring == null) continue;
-                var delay = i * 0.28f;
-                var local = Mathf.Clamp01((t - delay) / 1.15f);
-                // Slow ease-out swell.
-                var ease = 1f - Mathf.Pow(1f - local, 2.4f);
-                var size = shot.diameter * Mathf.Lerp(0.75f, 4.2f + i * 0.55f, ease);
+                var delay = i * 0.26f;
+                var local = Mathf.Clamp01((t - delay) / 1.05f);
+                // Slow ease-out swell — keep rings compact around the heart.
+                var ease = 1f - Mathf.Pow(1f - local, 2.2f);
+                var size = shot.diameter * Mathf.Lerp(0.85f, 2.15f + i * 0.28f, ease);
                 ring.rectTransform.sizeDelta = Vector2.one * size;
-                ring.rectTransform.localScale = new Vector3(1f + 0.035f * i, 1f - 0.02f * i, 1f);
+                ring.rectTransform.localScale = new Vector3(1f + 0.03f * i, 1f - 0.018f * i, 1f);
                 // Low alpha thin strokes; peak mid-life then fade.
-                var alpha = Mathf.Sin(local * Mathf.PI) * (0.34f - 0.06f * i);
+                var alpha = Mathf.Sin(local * Mathf.PI) * (0.38f - 0.07f * i);
                 var c = HeartPink;
                 c.a = Mathf.Max(0f, alpha);
                 ring.color = c;
