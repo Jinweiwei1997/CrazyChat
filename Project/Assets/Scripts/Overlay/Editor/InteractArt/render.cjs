@@ -146,23 +146,47 @@ function droplet(x, y, sprite) {
   return { edge: sprite.radius * edgeScale * (1 - distance), light };
 }
 
+function heartField(u, v) {
+  // Algebraic heart: negative inside. Cusp at the bottom when +y is up.
+  const a = u * u + v * v - 1;
+  return a * a * a - u * u * v * v * v;
+}
+
 function heart(x, y, sprite, surface) {
-  // Algebraic heart with +y up and the cusp at the bottom.
   const r = sprite.radius;
-  const px = (x / r) * 1.08;
-  const py = (y / r) * 1.08 + 0.14;
-  const x2 = px * px;
-  const a = x2 + py * py - 1;
-  const value = a * a * a - x2 * py * py * py;
-  const edge = (-value / 3.4) * r + sprite.roughness * surface.clumps * 0.06 * r;
-  const dist = Math.hypot(px, py * 0.92);
-  const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, dist * dist)));
-  const shine = clamp(1 - Math.hypot((px + 0.28) / 0.22, (py - 0.28) / 0.14));
-  const light = 0.26 + 0.40 * nz + 0.18 * py - 0.10 * px + 0.28 * smooth(shine);
+  // Larger scale shrinks the algebraic heart so both lobes and the tip stay on-canvas.
+  const scale = 1.28;
+  const px = (x / r) * scale;
+  const py = (y / r) * scale + 0.08;
+  const value = heartField(px, py);
+  const e = 0.003;
+  const gx = heartField(px + e, py) - heartField(px - e, py);
+  const gy = heartField(px, py + e) - heartField(px, py - e);
+  const grad = Math.hypot(gx, gy) + 1e-5;
+  // Approximate signed distance (negative inside) → positive edge for AA.
+  const edge = (-value / grad) * (r / scale) + sprite.roughness * surface.clumps * 0.015 * r;
+  const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, (px * px + py * py) * 0.55)));
+  const shine = clamp(1 - Math.hypot((px + 0.16) / 0.16, (py - 0.18) / 0.10));
+  const light = 0.32 + 0.36 * nz + 0.14 * py - 0.07 * px + 0.24 * smooth(shine);
   return { edge, light };
 }
 
-const shapes = { sphere, splat, shard, glow, flash, spark, tomato, pulp, droplet, heart };
+function ring(x, y, sprite) {
+  // Soft annular wave for water-ripple stamps. `core` is the inner hole fraction of radius.
+  const distance = Math.hypot(x, y) / sprite.radius;
+  const inner = sprite.core;
+  const mid = (1 + inner) * 0.5;
+  const half = Math.max(0.04, (1 - inner) * 0.5);
+  const band = Math.abs(distance - mid) / half;
+  const opacity = smooth(clamp(1 - band));
+  return {
+    edge: sprite.radius * (1 - distance),
+    opacity: opacity * 0.96,
+    light: 0.42 + 0.58 * opacity,
+  };
+}
+
+const shapes = { sphere, splat, shard, glow, flash, spark, tomato, pulp, droplet, heart, ring };
 
 function parseColor(palette, key) {
   const code = palette?.[key];
@@ -182,8 +206,9 @@ function renderSprite(sprite, recipe) {
       throw new Error(sprite.name + ': ' + key + ' must be between ' + lower + ' and ' + upper + '.');
     }
   }
-  if (sprite.shape === 'glow' && (!Number.isFinite(sprite.core) || sprite.core < 0 || sprite.core > 0.9)) {
-    throw new Error(sprite.name + ': glow core must be between 0 and 0.9.');
+  if ((sprite.shape === 'glow' || sprite.shape === 'ring') &&
+      (!Number.isFinite(sprite.core) || sprite.core < 0 || sprite.core > 0.9)) {
+    throw new Error(sprite.name + ': ' + sprite.shape + ' core must be between 0 and 0.9.');
   }
   const palette = { ...recipe.palette, ...sprite.palette };
   const tones = ['shadow', 'middle', 'light'].map(key => parseColor(palette, key));

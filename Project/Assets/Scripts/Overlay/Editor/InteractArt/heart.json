@@ -7,7 +7,8 @@
     "light": "#FFC1D4"
   },
   "sprites": [
-    { "name": "flight", "shape": "heart", "size": 160, "radius": 0.82, "roughness": 0.02, "grain": 0.04 },
-    { "name": "impact", "shape": "heart", "size": 160, "radius": 0.88, "roughness": 0.06, "grain": 0.05 }
+    { "name": "flight", "shape": "heart", "size": 192, "radius": 0.86, "roughness": 0.01, "grain": 0.02 },
+    { "name": "impact", "shape": "heart", "size": 192, "radius": 0.90, "roughness": 0.02, "grain": 0.02 },
+    { "name": "trail", "shape": "ring", "size": 256, "radius": 0.92, "roughness": 0, "grain": 0, "core": 0.78 }
   ]
 }
