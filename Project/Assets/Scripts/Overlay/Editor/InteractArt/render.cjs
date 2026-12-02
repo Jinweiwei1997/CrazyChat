@@ -146,47 +146,48 @@ function droplet(x, y, sprite) {
   return { edge: sprite.radius * edgeScale * (1 - distance), light };
 }
 
-function heartField(u, v) {
-  // Reference silhouette: puffy lobes + elongated tip. Negative inside.
-  const a = u * u + v * v - 1;
-  return a * a * a - u * u * v * v * v;
+function smin(a, b, k) {
+  const h = clamp(0.5 + 0.5 * (b - a) / k);
+  return mix(b, a, h) - k * h * (1 - h);
 }
 
 function heartSignedDistance(x, y, radius) {
-  const scale = 1.22;
-  const px = (x / radius) * scale;
-  const py = (y / radius) * scale + 0.10;
-  const value = heartField(px, py);
-  const e = 0.0025;
-  const gx = heartField(px + e, py) - heartField(px - e, py);
-  const gy = heartField(px, py + e) - heartField(px, py - e);
-  const grad = Math.hypot(gx, gy) + 1e-5;
-  return { dist: value / grad, px, py, scale };
+  // Flat 2D chubby heart from the nested-heart reference: wide lobes, soft tip.
+  const nx = (x / radius) * 1.05;
+  const ny = (y / radius) * 1.05 + 0.02;
+  const left = Math.hypot(nx + 0.27, (ny - 0.20) * 1.01) - 0.43;
+  const right = Math.hypot(nx - 0.27, (ny - 0.20) * 1.01) - 0.43;
+  const tipY = -0.58;
+  const topY = 0.16;
+  const t = clamp((ny - tipY) / (topY - tipY));
+  const halfW = 0.52 * Math.pow(Math.max(t, 0), 0.88);
+  const tip = Math.max(tipY - ny, ny - topY, Math.abs(nx) - halfW);
+  let d = smin(left, right, 0.08);
+  d = smin(d, tip, 0.14);
+  return { dist: d, nx, ny };
 }
 
 function heart(x, y, sprite, surface) {
   const r = sprite.radius;
-  const { dist, px, py, scale } = heartSignedDistance(x, y, r);
-  const edge = -dist * (r / scale) + sprite.roughness * surface.clumps * 0.008 * r;
-  // Soft plastic highlight like the reference hearts.
-  const shine = clamp(1 - Math.hypot((px + 0.08) / 0.26, (py - 0.12) / 0.16));
-  const light = 0.54 + 0.06 * py + 0.24 * smooth(shine);
+  const { dist } = heartSignedDistance(x, y, r);
+  const edge = -dist * r + sprite.roughness * surface.clumps * 0.006 * r;
+  // Flat 2D fill — almost uniform middle tone, no plastic blob shading.
+  const light = 0.52;
   return { edge, light };
 }
 
 function heartRing(x, y, sprite) {
-  // Nested heart outline pulse — same silhouette as the solid heart, not a circle.
+  // Thick nested heart bands (tunnel rings), same chubby silhouette.
   const r = sprite.radius;
-  const { dist, scale } = heartSignedDistance(x, y, r);
-  const sd = dist * (r / scale);
-  const half = Math.max(0.014, (1 - sprite.core) * r * 0.55);
-  const band = Math.abs(sd) / half;
+  const { dist } = heartSignedDistance(x, y, r);
+  const half = Math.max(0.03, (1 - sprite.core) * r * 0.72);
+  const band = Math.abs(dist) / half;
   const opacity = clamp(1 - band);
   const opacitySoft = opacity * opacity * (3 - 2 * opacity);
   return {
     edge: half * (1 - band),
-    opacity: opacitySoft * 0.9,
-    light: 0.58 + 0.42 * opacitySoft,
+    opacity: opacitySoft * 0.95,
+    light: 0.52,
   };
 }
 

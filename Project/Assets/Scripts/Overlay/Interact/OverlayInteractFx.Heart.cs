@@ -8,16 +8,15 @@ namespace CrazyChat.Overlay.Interact
     public sealed partial class OverlayInteractFx
     {
         const float HeartFlightSeconds = 0.68f;
-        const float HeartImpactSeconds = 2.35f;
+        const float HeartImpactSeconds = 1.75f;
         const float HeartStartDepth = 5.5f;
-        const int HeartRippleCount = 4;
-        // Nested tunnel pinks from the reference: deep / pastel / rose / mid.
+        const int HeartRippleCount = 3;
+        // Tight nested bands from the reference painting.
         static readonly Color[] HeartRippleColors =
         {
-            new Color(0.92f, 0.22f, 0.52f, 1f),
-            new Color(1.00f, 0.75f, 0.84f, 1f),
-            new Color(0.80f, 0.16f, 0.45f, 1f),
-            new Color(0.96f, 0.42f, 0.62f, 1f)
+            new Color(0.85f, 0.18f, 0.48f, 1f), // deep magenta
+            new Color(1.00f, 0.78f, 0.86f, 1f), // pastel pink
+            new Color(0.93f, 0.35f, 0.58f, 1f)  // mid rose
         };
         readonly List<HeartShot> _hearts = new List<HeartShot>();
         ThrowSprites _heartArt;
@@ -46,19 +45,14 @@ namespace CrazyChat.Overlay.Interact
             var viewport = ViewportSize();
             if (viewport.x < 1f || viewport.y < 1f) return;
             var chipSize = ChipSize();
-            var diameter = Mathf.Min(chipSize * 1.5f, Mathf.Min(viewport.x, viewport.y) * 0.21f);
+            var diameter = Mathf.Min(chipSize * 1.55f, Mathf.Min(viewport.x, viewport.y) * 0.22f);
             var startRadius = diameter * 0.5f / HeartStartDepth;
             var origin = AvatarHead(throwerCenter);
             origin.x = Mathf.Clamp(origin.x, startRadius, viewport.x - startRadius);
             origin.y = Mathf.Clamp(origin.y, startRadius, viewport.y - startRadius);
 
-            var margin = new Vector2(diameter * 2.2f, diameter * 2.2f);
+            var margin = new Vector2(diameter * 1.5f, diameter * 1.5f);
             var farCorner = viewport - margin;
-            if (farCorner.x <= margin.x || farCorner.y <= margin.y)
-            {
-                margin = new Vector2(diameter * 1.2f, diameter * 1.2f);
-                farCorner = viewport - margin;
-            }
             if (farCorner.x <= margin.x || farCorner.y <= margin.y) return;
             var impact = new Vector2(Random.Range(margin.x, farCorner.x), Random.Range(margin.y, farCorner.y));
             var rise = Mathf.Clamp(Vector2.Distance(origin, impact) * 0.22f, diameter * 0.4f, viewport.y * 0.18f);
@@ -85,7 +79,7 @@ namespace CrazyChat.Overlay.Interact
                 impact = impact,
                 control = control,
                 diameter = diameter,
-                rotation = Random.Range(-6f, 6f),
+                rotation = 0f,
                 started = Time.unscaledTime
             };
             PlaceFlyingHeart(shot, 0f);
@@ -127,7 +121,7 @@ namespace CrazyChat.Overlay.Interact
             shot.root.anchoredPosition = ThrowPosition(shot.origin, shot.control, shot.impact, t);
             var perspective = 1f / Mathf.Lerp(HeartStartDepth, 1f, t);
             shot.heart.rectTransform.sizeDelta = Vector2.one * (shot.diameter * perspective);
-            shot.heart.rectTransform.localEulerAngles = new Vector3(0f, 0f, shot.rotation + 16f * t);
+            shot.heart.rectTransform.localEulerAngles = Vector3.zero;
         }
 
         void BeginHeartImpact(HeartShot shot)
@@ -135,7 +129,7 @@ namespace CrazyChat.Overlay.Interact
             shot.impactStarted = true;
             shot.root.anchoredPosition = shot.impact;
             shot.heart.sprite = _heartArt.Impact;
-            shot.heart.rectTransform.localEulerAngles = new Vector3(0f, 0f, shot.rotation);
+            shot.heart.rectTransform.localEulerAngles = Vector3.zero;
             shot.heart.rectTransform.sizeDelta = Vector2.one * shot.diameter;
             shot.heart.rectTransform.SetAsLastSibling();
 
@@ -146,7 +140,7 @@ namespace CrazyChat.Overlay.Interact
                 var ring = CreateFxImage(shot.root, "HeartRipple", ringSprite);
                 var tone = HeartRippleColors[i % HeartRippleColors.Length];
                 ring.color = new Color(tone.r, tone.g, tone.b, 0f);
-                ring.rectTransform.localEulerAngles = new Vector3(0f, 0f, shot.rotation);
+                ring.rectTransform.localEulerAngles = Vector3.zero;
                 ring.rectTransform.SetAsFirstSibling();
                 ring.rectTransform.sizeDelta = Vector2.one * shot.diameter;
                 shot.ripples[i] = ring;
@@ -155,28 +149,28 @@ namespace CrazyChat.Overlay.Interact
 
         static void PlaceHeartImpact(HeartShot shot, float t)
         {
-            var pop = Mathf.SmoothStep(0f, 1f, t / 0.10f);
-            shot.heart.rectTransform.sizeDelta = Vector2.one * (shot.diameter * (1f + 0.06f * pop));
-            var heartFade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.40f, 0.78f, t));
+            shot.heart.rectTransform.sizeDelta = Vector2.one * shot.diameter;
+            // Center stamp holds; nested bands pulse tightly around it.
+            var heartFade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.55f, 0.92f, t));
             var heartColor = Color.white;
             heartColor.a = 1f - heartFade;
             shot.heart.color = heartColor;
-            shot.group.alpha = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.88f, 1f, t));
+            shot.group.alpha = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.90f, 1f, t));
 
             if (shot.ripples == null) return;
             for (var i = 0; i < shot.ripples.Length; i++)
             {
                 var ring = shot.ripples[i];
                 if (ring == null) continue;
-                var delay = i * 0.18f;
-                var local = Mathf.Clamp01((t - delay) / 1.20f);
-                var ease = 1f - Mathf.Pow(1f - local, 1.85f);
-                // Clear outward expansion — nested hearts grow well past the center stamp.
-                var size = shot.diameter * Mathf.Lerp(1.05f, 3.6f + i * 0.45f, ease);
+                var delay = i * 0.14f;
+                var local = Mathf.Clamp01((t - delay) / 0.95f);
+                var ease = 1f - Mathf.Pow(1f - local, 2.0f);
+                // Compact tunnel pulse like the painting — only a little larger than the heart.
+                var size = shot.diameter * Mathf.Lerp(1.02f, 1.38f + i * 0.16f, ease);
                 ring.rectTransform.sizeDelta = Vector2.one * size;
                 ring.rectTransform.localScale = Vector3.one;
                 var tone = HeartRippleColors[i % HeartRippleColors.Length];
-                var alpha = Mathf.Sin(local * Mathf.PI) * (0.58f - 0.07f * i);
+                var alpha = Mathf.Sin(local * Mathf.PI) * (0.72f - 0.08f * i);
                 ring.color = new Color(tone.r, tone.g, tone.b, Mathf.Max(0f, alpha));
             }
         }
