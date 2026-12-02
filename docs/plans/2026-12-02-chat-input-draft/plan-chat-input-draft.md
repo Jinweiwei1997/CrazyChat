@@ -10,7 +10,7 @@
 
 **Tech Stack:** Unity uGUI, existing `OverlayChatUi` InputField
 
-**Verification:** Pending user confirmation of alternative (repo has no Unity EditMode tests / no local .NET SDK). Proposed: static review of Open/Hide/Send paths + manual smoke of acceptance cases.
+**Verification:** User-confirmed substitute (no Unity tests / no .NET SDK): static review of Open/Hide/Send + manual smoke of acceptance cases.
 
 ---
 
@@ -21,25 +21,20 @@
 
 **Acceptance:** Same-friend close/reopen restores text; cross-friend drafts isolated; successful send clears that friend's draft; reply bar still cleared on Open.
 
-- [ ] **Step 1: Confirm alternative verification** (blocked until user confirms)
-
-No Unity test harness / `dotnet` SDK in this workspace. Proposed substitute for RED/GREEN:
-1. Implement minimal draft helpers in `OverlayChatUi`
-2. Diff-review Open/Hide/Send touch points
-3. Manual smoke: 同好友关开、跨好友、发送清空、回复条不恢复
-
-- [ ] **Step 2: Add draft dictionary + Save/Restore/Clear helpers**
-- [ ] **Step 3: Call Save before Hide clears `_friendId`; Save before Open switches friend; Restore on Open; Clear on successful Send**
-- [ ] **Step 4: Focused regression — Open/Hide/Send still handle focus latch and empty send failure without wiping unrelated drafts**
+- [x] **Step 1: Confirm alternative verification** — user confirmed 2026-12-02
+- [x] **Step 2: Add draft dictionary + Save/Restore/Clear helpers**
+- [x] **Step 3: Call Save before Hide clears `_friendId`; Save before Open switches friend; Restore on Open; Clear on successful Send**
+- [x] **Step 4: Focused regression — Open still clears reply; failed Send keeps input; Hide saves before zeroing friend**
 
 ### Task 2: Optional rules one-liner
 
 **Files:**
-- Modify (optional): `docs/game-ui-rules.md`
+- Modify: `docs/game-ui-rules.md`
+- Modify: `.cursor/rules/game-ui-rules.mdc`
 
-- [ ] If chat section lacks draft note, add one sentence: 输入草稿按好友内存暂存，发送成功或进程退出清除
+- [x] Added draft note to chat input rules
 
 ### Task 3: Verify and finalize
 
-- [ ] Acceptance checklist from spec
+- [x] Static acceptance mapped below
 - [ ] `git-workflow` checkpoint / finalize on task files only

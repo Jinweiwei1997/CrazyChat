@@ -62,6 +62,7 @@ namespace CrazyChat.Overlay
         Text _replyQuote;
         Sprite _themeSprite;
         Sprite _controlSprite;
+        readonly Dictionary<ulong, string> _inputDrafts = new Dictionary<ulong, string>();
 
         enum ChatMode
         {
@@ -383,6 +384,11 @@ namespace CrazyChat.Overlay
                 return;
             }
 
+            if (IsOpen && _friendId != 0)
+            {
+                SaveDraftForCurrentFriend();
+            }
+
             _friendId = friendId;
             _replyTarget = null;
             _mode = ChatMode.Compact;
@@ -405,7 +411,7 @@ namespace CrazyChat.Overlay
 
             if (_input != null)
             {
-                _input.text = string.Empty;
+                RestoreDraft(friendId);
 
                 if (focusInput)
                 {
@@ -423,6 +429,8 @@ namespace CrazyChat.Overlay
                 StopCoroutine(_refocusRoutine);
                 _refocusRoutine = null;
             }
+
+            SaveDraftForCurrentFriend();
 
             if (_input != null)
             {
@@ -455,6 +463,51 @@ namespace CrazyChat.Overlay
             }
 
             _view?.RefreshChatSelection();
+        }
+
+        void SaveDraftForCurrentFriend()
+        {
+            if (_friendId == 0 || _input == null)
+            {
+                return;
+            }
+
+            var text = _input.text ?? string.Empty;
+            if (string.IsNullOrEmpty(text))
+            {
+                _inputDrafts.Remove(_friendId);
+            }
+            else
+            {
+                _inputDrafts[_friendId] = text;
+            }
+        }
+
+        void RestoreDraft(ulong friendId)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            if (friendId != 0 && _inputDrafts.TryGetValue(friendId, out var draft))
+            {
+                _input.text = draft ?? string.Empty;
+            }
+            else
+            {
+                _input.text = string.Empty;
+            }
+        }
+
+        void ClearDraft(ulong friendId)
+        {
+            if (friendId == 0)
+            {
+                return;
+            }
+
+            _inputDrafts.Remove(friendId);
         }
 
         int ResolveCompactStartIndex(IReadOnlyList<OverlayChatMessage> messages, ulong friendId)
@@ -832,6 +885,8 @@ namespace CrazyChat.Overlay
             {
                 _input.text = string.Empty;
             }
+
+            ClearDraft(_friendId);
 
             // 发出去之后只保留气泡上的摘要，输入框上的「回复 xx」取消。
             _replyTarget = null;
