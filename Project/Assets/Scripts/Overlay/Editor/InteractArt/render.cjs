@@ -146,7 +146,23 @@ function droplet(x, y, sprite) {
   return { edge: sprite.radius * edgeScale * (1 - distance), light };
 }
 
-const shapes = { sphere, splat, shard, glow, flash, spark, tomato, pulp, droplet };
+function heart(x, y, sprite, surface) {
+  // Algebraic heart with +y up and the cusp at the bottom.
+  const r = sprite.radius;
+  const px = (x / r) * 1.08;
+  const py = (y / r) * 1.08 + 0.14;
+  const x2 = px * px;
+  const a = x2 + py * py - 1;
+  const value = a * a * a - x2 * py * py * py;
+  const edge = (-value / 3.4) * r + sprite.roughness * surface.clumps * 0.06 * r;
+  const dist = Math.hypot(px, py * 0.92);
+  const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, dist * dist)));
+  const shine = clamp(1 - Math.hypot((px + 0.28) / 0.22, (py - 0.28) / 0.14));
+  const light = 0.26 + 0.40 * nz + 0.18 * py - 0.10 * px + 0.28 * smooth(shine);
+  return { edge, light };
+}
+
+const shapes = { sphere, splat, shard, glow, flash, spark, tomato, pulp, droplet, heart };
 
 function parseColor(palette, key) {
   const code = palette?.[key];

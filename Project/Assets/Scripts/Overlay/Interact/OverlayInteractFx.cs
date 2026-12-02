@@ -27,6 +27,7 @@ namespace CrazyChat.Overlay.Interact
             UpdateTomatoes();
             UpdateSnowballs();
             UpdateFireworks();
+            UpdateHearts();
         }
 
         // A throwing action loads its sprites once, before showing any stage of the effect.
@@ -101,6 +102,7 @@ namespace CrazyChat.Overlay.Interact
             ReleaseTomatoes();
             ReleaseSnowballs();
             ReleaseFireworks();
+            ReleaseHearts();
         }
 
         static void Stretch(RectTransform rt)

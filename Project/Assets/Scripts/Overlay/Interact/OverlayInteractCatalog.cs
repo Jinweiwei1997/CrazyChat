@@ -12,7 +12,8 @@ namespace CrazyChat.Overlay.Interact
         {
             new FireworksInteractAction(),
             new TomatoInteractAction(),
-            new SnowballInteractAction()
+            new SnowballInteractAction(),
+            new HeartInteractAction()
         };
 
         public static IReadOnlyList<IOverlayInteractAction> All => Actions;
