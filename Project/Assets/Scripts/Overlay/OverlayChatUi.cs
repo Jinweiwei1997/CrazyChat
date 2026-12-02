@@ -155,6 +155,8 @@ namespace CrazyChat.Overlay
                 _input.selectionColor = new Color(0.28f, 0.48f, 0.86f, 0.45f);
                 _input.onEndEdit.RemoveAllListeners();
                 _input.onEndEdit.AddListener(OnEndEdit);
+                _input.onValueChanged.RemoveAllListeners();
+                _input.onValueChanged.AddListener(OnComposerValueChanged);
             }
 
             ApplyFonts();
@@ -472,15 +474,52 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            var text = _input.text ?? string.Empty;
+            // Esc cancels InputField back to m_OriginalText (often empty) before Hide runs.
+            // Keep the last onValueChanged draft instead of overwriting with the reverted text.
+            if (IsEscapeCancelFrame())
+            {
+                return;
+            }
+
+            WriteDraft(_friendId, _input.text);
+        }
+
+        void OnComposerValueChanged(string text)
+        {
+            if (!IsOpen || _friendId == 0)
+            {
+                return;
+            }
+
+            if (IsEscapeCancelFrame())
+            {
+                return;
+            }
+
+            WriteDraft(_friendId, text);
+        }
+
+        void WriteDraft(ulong friendId, string text)
+        {
+            if (friendId == 0)
+            {
+                return;
+            }
+
+            text = text ?? string.Empty;
             if (string.IsNullOrEmpty(text))
             {
-                _inputDrafts.Remove(_friendId);
+                _inputDrafts.Remove(friendId);
             }
             else
             {
-                _inputDrafts[_friendId] = text;
+                _inputDrafts[friendId] = text;
             }
+        }
+
+        static bool IsEscapeCancelFrame()
+        {
+            return Input.GetKeyDown(KeyCode.Escape) || Input.GetKey(KeyCode.Escape);
         }
 
         void RestoreDraft(ulong friendId)
