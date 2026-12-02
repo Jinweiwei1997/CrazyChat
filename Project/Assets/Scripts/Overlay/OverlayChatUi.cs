@@ -955,6 +955,25 @@ namespace CrazyChat.Overlay
             EventSystem.current?.SetSelectedGameObject(_input.gameObject);
             _input.ActivateInputField();
             _input.Select();
+            // ActivateInputField selects all after activation; clear that once the field settles.
+            yield return null;
+            if (!IsOpen || _input == null || !_input.gameObject.activeInHierarchy)
+                yield break;
+            PlaceCaretAtEnd(_input);
+        }
+
+        static void PlaceCaretAtEnd(InputField input)
+        {
+            if (input == null)
+            {
+                return;
+            }
+
+            var end = input.text != null ? input.text.Length : 0;
+            input.caretPosition = end;
+            input.selectionAnchorPosition = end;
+            input.selectionFocusPosition = end;
+            input.MoveTextEnd(false);
         }
 
         void ReleaseInputFocus()
