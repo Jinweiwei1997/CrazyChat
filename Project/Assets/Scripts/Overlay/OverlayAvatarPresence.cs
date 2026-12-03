@@ -23,10 +23,9 @@ namespace CrazyChat.Overlay
         bool _localActive;
         float _localActiveSince;
         float _nextActiveTrace;
-        float _nextRemoteTrace;
-        readonly Dictionary<ulong, float> _remotePresenceAt = new Dictionary<ulong, float>();
+        int _lastFriendPressFrame = -1;
+        float _sendFriendIdleAt;
         readonly Dictionary<ulong, int> _remoteVersion = new Dictionary<ulong, int>();
-        readonly Dictionary<ulong, bool> _remoteActive = new Dictionary<ulong, bool>();
         readonly Dictionary<ulong, int> _pushedVersion = new Dictionary<ulong, int>();
         readonly HashSet<ulong> _requested = new HashSet<ulong>();
         readonly Dictionary<string, Dictionary<int, string>> _chunkBuf = new Dictionary<string, Dictionary<int, string>>();
@@ -50,6 +49,7 @@ namespace CrazyChat.Overlay
             if (_input != null)
             {
                 _input.PresenceChanged += SetLocalActive;
+                _input.Tapped += OnLocalTap;
                 _localActive = _input.IsAnyDown;
             }
 
@@ -67,6 +67,7 @@ namespace CrazyChat.Overlay
             if (_input != null)
             {
                 _input.PresenceChanged -= SetLocalActive;
+                _input.Tapped -= OnLocalTap;
             }
         }
 
@@ -114,8 +115,6 @@ namespace CrazyChat.Overlay
                     PushImagesTo(steamId);
                     _pushedVersion[steamId] = ver;
                 }
-
-                _interact.Send(steamId, OverlayAvatarSync.EncodePresence(_localActive));
             }
 
             EnsureRemote(steamId);
@@ -132,11 +131,34 @@ namespace CrazyChat.Overlay
             _localActiveSince = Time.unscaledTime;
             _nextActiveTrace = _localActiveSince + 10f;
             ApplyLocalChip();
-            if (!LocalEnabled || _interact == null)
+        }
+
+        void OnLocalTap()
+        {
+            if (_localA == null || _localB == null || _lastFriendPressFrame == Time.frameCount)
             {
                 return;
             }
 
+            _lastFriendPressFrame = Time.frameCount;
+            _sendFriendIdleAt = Time.unscaledTime + OverlayConfig.FriendAvatarPressSeconds;
+            BroadcastFriendPresence(true);
+        }
+
+        void LateUpdate()
+        {
+            // Older peers need an explicit idle packet at the end of the last press.
+            if (_sendFriendIdleAt > 0f &&
+                (Time.unscaledTime >= _sendFriendIdleAt || _localA == null || _localB == null))
+            {
+                _sendFriendIdleAt = 0f;
+                BroadcastFriendPresence(false);
+            }
+        }
+
+        void BroadcastFriendPresence(bool active)
+        {
+            if (_interact == null) return;
             var payload = OverlayAvatarSync.EncodePresence(active);
             _view.VisitPlayingFriends(id => _interact.Send(id, payload));
         }
@@ -160,22 +182,6 @@ namespace CrazyChat.Overlay
                 ApplyLocalChip();
             }
 
-            if (Time.unscaledTime >= _nextRemoteTrace)
-            {
-                _nextRemoteTrace = Time.unscaledTime + 30f;
-                foreach (var pair in _remotePresenceAt)
-                {
-                    if (_remoteActive.TryGetValue(pair.Key, out var active) && active &&
-                        Time.unscaledTime - pair.Value >= 10f && _view != null &&
-                        _view.TryGetChip(pair.Key, out var chip) && chip != null)
-                    {
-                        Debug.Log("avatar-remote active friend=" + pair.Key +
-                            " lastPresenceSeconds=" + (Time.unscaledTime - pair.Value).ToString("F1") +
-                            " visualB=" + chip.IsPresenceActive);
-                    }
-                }
-            }
-
             if (_localActive && Time.unscaledTime >= _nextActiveTrace)
             {
                 _nextActiveTrace = Time.unscaledTime + 30f;
@@ -185,6 +191,7 @@ namespace CrazyChat.Overlay
                     " focused=" + Application.isFocused);
             }
         }
+
         void ApplyLocalChip()
         {
             var chip = _view != null ? _view.LocalChip : null;
@@ -286,9 +293,11 @@ namespace CrazyChat.Overlay
         {
             if (OverlayAvatarSync.TryDecodePresence(actionId, out var active))
             {
-                _remotePresenceAt[fromId] = Time.unscaledTime;
-                _remoteActive[fromId] = active;
-                ApplyRemoteChip(fromId);
+                if (active && _view != null && _view.TryGetChip(fromId, out var chip) && chip != null && !chip.IsLocal)
+                {
+                    if (!chip.HasPresenceSprites) ApplyRemoteChip(fromId);
+                    chip.PlayFriendPress();
+                }
                 return;
             }
 
@@ -311,7 +320,7 @@ namespace CrazyChat.Overlay
                 {
                     _interact.Send(fromId, OverlayAvatarSync.EncodeVersion(_settings.AvatarVersion));
                     PushImagesTo(fromId);
-                    _interact.Send(fromId, OverlayAvatarSync.EncodePresence(_localActive));
+                    _interact.Send(fromId, OverlayAvatarSync.EncodePresence(false));
                 }
 
                 return;
@@ -372,9 +381,6 @@ namespace CrazyChat.Overlay
             var sa = OverlayAvatarCodec.LoadSprite(pathA);
             var sb = OverlayAvatarCodec.LoadSprite(pathB);
             chip.SetPresenceSprites(sa, sb, true);
-            bool active;
-            _remoteActive.TryGetValue(steamId, out active);
-            chip.SetPresenceActive(active);
         }
 
         void OnDestroy()

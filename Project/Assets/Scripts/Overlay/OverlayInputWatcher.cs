@@ -75,8 +75,40 @@ namespace CrazyChat.Overlay
         }
 
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        readonly int[] _pressedThisFrame = new int[256];
+
         [DllImport("user32.dll")]
         static extern short GetAsyncKeyState(int vKey);
+
+        static bool IsKeyHeld(int vk)
+        {
+            // Keep one logical modifier for shortcuts, using the two physical key states.
+            switch (vk)
+            {
+                case 0x10: return GetAsyncKeyState(0xA0) < 0 || GetAsyncKeyState(0xA1) < 0;
+                case 0x11: return GetAsyncKeyState(0xA2) < 0 || GetAsyncKeyState(0xA3) < 0;
+                case 0x12: return GetAsyncKeyState(0xA4) < 0 || GetAsyncKeyState(0xA5) < 0;
+                default: return GetAsyncKeyState(vk) < 0;
+            }
+        }
+
+        void OnApplicationFocus(bool focused)
+        {
+            if (!_pollInitialized) return;
+
+            // A focus callback can run between frames, including during a shortcut callback.
+            // Refresh only the avatar; Update still owns tap counting and shortcuts.
+            for (var vk = 1; vk < _eligible.Length; vk++)
+            {
+                if (_eligible[vk] && IsKeyHeld(vk))
+                {
+                    SetAnyDown(true);
+                    return;
+                }
+            }
+
+            SetAnyDown(false);
+        }
 
         int PollWindows()
         {
@@ -90,7 +122,7 @@ namespace CrazyChat.Overlay
                     continue;
                 }
 
-                var pressed = (GetAsyncKeyState(vk) & 0x8000) != 0;
+                var pressed = IsKeyHeld(vk);
                 if (!_pollInitialized)
                 {
                     _down[vk] = pressed;
@@ -105,9 +137,7 @@ namespace CrazyChat.Overlay
 
                 if (_eligible[vk] && pressed && !_down[vk])
                 {
-                    taps++;
-                    OnCommandDown(vk);
-                    InputDown?.Invoke(vk);
+                    _pressedThisFrame[taps++] = vk;
                 }
 
                 _down[vk] = pressed;
@@ -117,6 +147,12 @@ namespace CrazyChat.Overlay
             TraceHeldInputs();
             _pollInitialized = true;
             SetAnyDown(any);
+            for (var i = 0; i < taps; i++)
+            {
+                var vk = _pressedThisFrame[i];
+                OnCommandDown(vk);
+                InputDown?.Invoke(vk);
+            }
             return taps;
         }
 

@@ -37,6 +37,7 @@ namespace CrazyChat.Overlay
             : 5f;
         bool _presenceActive;
         bool _presenceMode;
+        float _friendPressUntil;
         GameObject _nameRoot;
         Text _nameText;
         Text _countText;
@@ -77,6 +78,7 @@ namespace CrazyChat.Overlay
         public bool IsLocal => _friend != null && _friend.IsLocal;
 
         public Vector2 LayoutPosition => _layoutPos;
+        internal bool HasPresenceSprites => _presenceMode;
         internal bool IsPresenceActive => _presenceMode && _presenceActive;
 
         public Vector2 FollowPosition => _layoutPos;
@@ -355,6 +357,12 @@ namespace CrazyChat.Overlay
             }
         }
 
+        internal void PlayFriendPress()
+        {
+            _friendPressUntil = Time.unscaledTime + OverlayConfig.FriendAvatarPressSeconds;
+            SetPresenceActive(true);
+        }
+
         void RefreshPresenceVisual()
         {
             if (!_presenceMode || _avatar == null)
@@ -625,6 +633,12 @@ namespace CrazyChat.Overlay
 
         void Update()
         {
+            if (_friendPressUntil > 0f && Time.unscaledTime >= _friendPressUntil)
+            {
+                _friendPressUntil = 0f;
+                SetPresenceActive(false);
+            }
+
             if (_rect == null)
             {
                 return;

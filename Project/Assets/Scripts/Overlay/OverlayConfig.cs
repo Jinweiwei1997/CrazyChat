@@ -14,6 +14,7 @@ namespace CrazyChat.Overlay
         public const string AssetPath = "Assets/Resources/OverlayConfig.asset";
         public const float AvatarSnapBounceSeconds = 0.16f;
         public const float AvatarReleaseBounceSeconds = 0.18f;
+        public const float FriendAvatarPressSeconds = 0.15f;
         public float AvatarSnapDistance { get; private set; } = 36f;
         public float AvatarSnapStartDistance { get; private set; } = 18f;
         public float AvatarSnapGap { get; private set; } = 0f;
