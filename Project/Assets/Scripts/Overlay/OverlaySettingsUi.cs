@@ -1561,7 +1561,7 @@ namespace CrazyChat.Overlay
         Text AddScaleRow(Transform parent, string id, string title)
         {
             var row = CreateRow(parent, id, RowHeight);
-            AddRowTitle(row, title, muted: true);
+            AddRowTitle(row, title);
             AddRowButton(row, "Minus", "-", 24f, 14);
             var value = CreateRowLabel(row, "Value", "1.0x", 48f, 14);
             AddRowButton(row, "Plus", "+", 24f, 14);
@@ -1753,9 +1753,9 @@ namespace CrazyChat.Overlay
             return (RectTransform)go.transform;
         }
 
-        static void AddRowTitle(Transform row, string title, bool muted = false)
+        static void AddRowTitle(Transform row, string title)
         {
-            var label = CreateRowLabel(row, muted ? "Muted" : "Title", title, -1f, 14);
+            var label = CreateRowLabel(row, "Title", title, -1f, 14);
             label.alignment = TextAnchor.MiddleLeft;
             var le = label.gameObject.GetComponent<LayoutElement>();
             le.flexibleWidth = 1f;
@@ -1961,6 +1961,9 @@ namespace CrazyChat.Overlay
             {
                 var label = labels[i];
                 var parentName = label.transform.parent.name;
+                // Older settings prefabs mark scale row titles as secondary text.
+                if (label.name == "Muted" && (parentName == "ScaleRow" || parentName == "FireworkScaleRow"))
+                    label.name = "Title";
                 var compactAppearanceHint =
                     label.gameObject.name.EndsWith("Hint") &&
                     (parentName == "ThemeCard" || parentName == "ColorCard");

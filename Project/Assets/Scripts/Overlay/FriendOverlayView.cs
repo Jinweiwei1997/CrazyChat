@@ -76,6 +76,7 @@ namespace CrazyChat.Overlay
 
             var overlayCanvas = canvasGo.GetComponent<Canvas>();
             overlayCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            overlayCanvas.pixelPerfect = true;
             overlayCanvas.sortingOrder = 1000;
 
             var scaler = canvasGo.GetComponent<CanvasScaler>();
