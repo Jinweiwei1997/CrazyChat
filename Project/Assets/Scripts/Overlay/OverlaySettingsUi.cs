@@ -1030,6 +1030,30 @@ namespace CrazyChat.Overlay
             empty.transform.SetAsLastSibling();
             foreach (var name in new[] { "Put", "Take", "Delete" })
                 slot.Find(name).gameObject.SetActive(false);
+            BuildReplaceHint(slot);
+        }
+
+        /// <summary>有图的格子悬停时盖在缩略图上的「替换」条；复用 TipBg/Tip 的取色，不拦截点击。</summary>
+        void BuildReplaceHint(RectTransform slot)
+        {
+            var hint = slot.Find("ReplaceHint") as RectTransform;
+            if (hint == null)
+            {
+                hint = (RectTransform)CreateEmpty("ReplaceHint", slot).transform;
+                var bg = CreateImage("TipBg", hint, new Color(0f, 0f, 0f, 0.65f), OverlaySprites.RoundedRect);
+                bg.raycastTarget = false;
+                bg.rectTransform.anchorMin = bg.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+                bg.rectTransform.sizeDelta = new Vector2(PresetHitSize, 22f);
+                var label = PlaceLabel(hint, "替换", 12, Color.white, Vector2.zero, new Vector2(PresetHitSize, 22f));
+                label.gameObject.name = "Tip";
+                label.raycastTarget = false;
+            }
+
+            hint.anchorMin = hint.anchorMax = new Vector2(0.5f, 0.5f);
+            hint.sizeDelta = new Vector2(PresetHitSize, 22f);
+            hint.anchoredPosition = new Vector2(0f, PresetHitY);
+            hint.SetSiblingIndex(slot.Find("PresetHit").GetSiblingIndex() + 1);
+            hint.gameObject.SetActive(false);
         }
 
         void BindAvatarSetup()
@@ -1064,6 +1088,13 @@ namespace CrazyChat.Overlay
                 _presetDeleteButtons[i] = slot.Find("Delete")?.GetComponent<Button>();
                 LayoutPresetSlot(slot, i);
                 BindClick(_presetPutButtons[i], () => UseAvatarPreset(index, true));
+                // 空格的「+」和有图的缩略图都能点：把当前 A/B 存入（有图时直接替换，悬停显示「替换」）。
+                BindClick(_presetHits[i], () => UseAvatarPreset(index, true));
+                BindClick(slot.Find("Empty"), () => UseAvatarPreset(index, true));
+                var replaceHint = slot.Find("ReplaceHint")?.gameObject;
+                OverlayHoverRelay.Bind(_presetHits[i].gameObject,
+                    () => { if (replaceHint != null && PresetFilled(index)) replaceHint.SetActive(true); },
+                    () => { if (replaceHint != null) replaceHint.SetActive(false); });
                 BindClick(_presetTakeButtons[i], () => UseAvatarPreset(index, false));
                 BindClick(_presetDeleteButtons[i], () =>
                 {
@@ -1352,6 +1383,10 @@ namespace CrazyChat.Overlay
                     ? "存入失败，请先设置完整 A/B 图"
                     : "应用失败，这一格的图片无法读取";
         }
+
+        bool PresetFilled(int index) =>
+            _presetImages[index] != null && _presetImages[index].enabled &&
+            _presetDynamicImages[index] != null && _presetDynamicImages[index].enabled;
 
         void RefreshAvatarPresets()
         {
