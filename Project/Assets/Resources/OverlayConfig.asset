@@ -19,6 +19,7 @@ MonoBehaviour:
   maxMessagesPerFriend: 200
   maxStoredChatMessages: 12800
   maxCompactChatMessages: 10
+  maxChatImageMB: 200
   unreadCap: 99
   bubbleRotateSeconds: 5
   doubleControlSeconds: 0.4

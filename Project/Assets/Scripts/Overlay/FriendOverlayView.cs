@@ -132,6 +132,7 @@ namespace CrazyChat.Overlay
             _chatStore = new OverlayChatStore();
             _chatStore.SetMaxPerFriend(Config.maxMessagesPerFriend);
             _chatStore.SetMaxStored(Config.maxStoredChatMessages);
+            _chatStore.SetMaxImageBytes(Config.maxChatImageMB * 1024L * 1024L);
             _chatStore.Load();
             _chatStore.Changed += RefreshChatPreviews;
             _chat = gameObject.AddComponent<OverlayChatService>();

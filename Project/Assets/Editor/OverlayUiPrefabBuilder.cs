@@ -75,6 +75,15 @@ public static class OverlayUiPrefabBuilder
                 continue;
             }
 
+            // 全屏大图层自带半透明黑底，不套用卡片样式。
+            if (name == "ImageViewer")
+            {
+                image.sprite = null;
+                image.type = Image.Type.Simple;
+                image.color = new Color(0f, 0f, 0f, 0.78f);
+                continue;
+            }
+
             if (name == "Icon")
             {
                 var parentName = image.transform.parent.name;
@@ -107,9 +116,9 @@ public static class OverlayUiPrefabBuilder
                     ? OverlaySkin.ThemeHeader(1)
                     : name == "Body"
                         ? OverlaySkin.ThemeSection(1)
-                        : name == "Input"
+                            : name == "Input" || name == "ImageStrip"
                             ? OverlaySkin.ThemeInputBackground(1)
-                            : name == "Send" || name == "History" || name == "Close"
+                            : name == "Send" || name == "History" || name == "Close" || name == "ImageRemove"
                                 ? Color.clear
                                 : OverlaySkin.ThemeControl(1);
         }

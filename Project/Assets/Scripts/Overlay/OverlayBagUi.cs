@@ -96,7 +96,7 @@ namespace CrazyChat.Overlay
 
                 var latest = chat != null ? chat.GetLatest(friend.SteamId) : null;
                 var unread = chat != null ? chat.GetUnread(friend.SteamId) : 0;
-                item.Bind(friend, latest != null ? latest.text : "...", unread, i);
+                item.Bind(friend, latest != null ? latest.SummaryText() : "...", unread, i);
                 item.SetSelected(friend.SteamId == _selectedId);
             }
 

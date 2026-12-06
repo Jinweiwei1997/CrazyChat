@@ -36,6 +36,12 @@ namespace CrazyChat.Overlay
         const float ReplyBarHeight = 26f;
         const float QuoteLine = 16f;
         const int ReplyPreviewMaxChars = 5;
+        const float ImageStripHeight = 56f;
+        const float ImageStripGap = 4f;
+        const float StripThumbSize = 44f;
+        const float BubbleImageMaxSide = 180f;
+        const float ViewerFill = 0.8f;
+        static readonly Color ImageErrorColor = new Color(0.92f, 0.38f, 0.38f, 1f);
 
         FriendOverlayView _view;
         OverlayChatService _chat;
@@ -49,6 +55,16 @@ namespace CrazyChat.Overlay
         [SerializeField] GameObject _historyButton;
         [SerializeField] ScrollRect _scroll;
         [SerializeField] RectTransform _content;
+        [SerializeField] RectTransform _imageStrip;
+        [SerializeField] RawImage _imageThumb;
+        [SerializeField] Text _imageInfo;
+        [SerializeField] GameObject _imageViewer;
+        [SerializeField] RawImage _viewerImage;
+        // 粘贴后等待发送的图片（原始剪贴板纹理）。只在当前打开的聊天窗内有效。
+        Texture2D _stagedImage;
+        string _imageError;
+        // 气泡缩略图与大图共用的解码缓存，聊天窗关闭时释放。
+        readonly Dictionary<string, Texture2D> _thumbs = new Dictionary<string, Texture2D>();
         ulong _friendId;
         ChatMode _mode;
         int _compactStartIndex;
@@ -141,6 +157,10 @@ namespace CrazyChat.Overlay
             BindToolbarHover(FindNode(_cardRt, "Send")?.GetComponent<Image>());
             BindToolbarHover(FindNode(_cardRt, "History")?.GetComponent<Image>());
             EnsureReplyBar();
+            BindClick(FindNode(_cardRt, "ImageStrip/ImageRemove"), RemoveStagedImage);
+            BindToolbarHover(FindNode(_cardRt, "ImageStrip/ImageRemove")?.GetComponent<Image>());
+            if (_imageViewer != null)
+                BindClick(_imageViewer.GetComponent<Image>(), CloseViewer);
             if (_input != null)
             {
                 _input.transition = Selectable.Transition.None;
@@ -208,7 +228,7 @@ namespace CrazyChat.Overlay
                 var name = labels[i].gameObject.name;
                 labels[i].fontSize = name == "Title"
                     ? 14
-                    : name == "Status" || name == "Empty" || name == "Placeholder"
+                    : name == "Status" || name == "Empty" || name == "Placeholder" || name == "ImageInfo"
                         ? 12
                         : 13;
             }
@@ -219,6 +239,7 @@ namespace CrazyChat.Overlay
             ApplyIcon(FindNode(_cardRt, "Header/Close/Icon"), Resources.Load<Sprite>(CloseIconResource));
             ApplyIcon(FindNode(_cardRt, "Send/Icon"), Resources.Load<Sprite>(SendIconResource));
             ApplyIcon(FindNode(_cardRt, "History/Icon"), Resources.Load<Sprite>(HistoryIconResource));
+            ApplyIcon(FindNode(_cardRt, "ImageStrip/ImageRemove/Icon"), Resources.Load<Sprite>(CloseIconResource));
         }
 
         static void ApplyIcon(Transform target, Sprite sprite)
@@ -281,10 +302,11 @@ namespace CrazyChat.Overlay
                     continue;
                 }
 
-                var toolbarButton = name == "Send" || name == "History" || name == "Close" || name == "ReplyCancel";
+                var toolbarButton = name == "Send" || name == "History" || name == "Close" || name == "ReplyCancel" ||
+                                    name == "ImageRemove";
                 var roundedSurface =
                     name == "ChatCard" || name == "Header" || name == "Body" ||
-                    name == "Input" || name == "Bubble" || name == "ReplyBar";
+                    name == "Input" || name == "Bubble" || name == "ReplyBar" || name == "ImageStrip";
                 image.sprite = toolbarButton
                     ? OverlaySprites.Circle
                     : roundedSurface
@@ -298,9 +320,10 @@ namespace CrazyChat.Overlay
                         ? OverlaySkin.ThemeBackground(theme)
                         : name == "Body"
                             ? OverlaySkin.ThemeBackground(theme)
-                            : name == "Input" || name == "ReplyBar"
+                            : name == "Input" || name == "ReplyBar" || name == "ImageStrip"
                                 ? OverlaySkin.ThemeInputBackground(theme)
-                                : name == "Send" || name == "History" || name == "Close" || name == "ReplyCancel"
+                                : name == "Send" || name == "History" || name == "Close" || name == "ReplyCancel" ||
+                                  name == "ImageRemove"
                                     ? Color.clear
                                     : OverlaySkin.ThemeControl(theme);
             }
@@ -310,7 +333,7 @@ namespace CrazyChat.Overlay
             {
                 var name = labels[i].gameObject.name;
                 labels[i].color = name == "Status" || name == "Empty" || name == "Placeholder" ||
-                                  name == "Quote" || name == "ReplyQuote"
+                                  name == "Quote" || name == "ReplyQuote" || name == "ImageInfo"
                     ? OverlaySkin.ThemeMuted(theme)
                     : OverlaySkin.SettingsThemeText(theme);
             }
@@ -342,6 +365,7 @@ namespace CrazyChat.Overlay
                 }
             }
 
+            RefreshImageStrip();
             if (IsOpen && _chat != null && _chat.Store != null)
             {
                 RebuildMessages(_chat.Store.GetMessages(_friendId));
@@ -388,6 +412,7 @@ namespace CrazyChat.Overlay
 
             _friendId = friendId;
             _replyTarget = null;
+            ClearStagedImage(false);
             _mode = ChatMode.Compact;
             var messages = _chat.Store.GetMessages(friendId);
             _compactStartIndex = ResolveCompactStartIndex(messages, friendId);
@@ -442,6 +467,9 @@ namespace CrazyChat.Overlay
             _mode = ChatMode.Closed;
             _friendId = 0;
             _replyTarget = null;
+            ClearStagedImage(false);
+            CloseViewer(false);
+            ReleaseThumbs();
             _compactStartIndex = 0;
             _compactMessageCount = 0;
             _compactLastMessage = null;
@@ -767,6 +795,67 @@ namespace CrazyChat.Overlay
                 new Vector2(HistoryButtonWidth, ToolbarButtonSize));
             CreateIconPlaceholder(history.rectTransform, 16f);
             _historyButton = history.gameObject;
+
+            BuildImageStrip();
+            BuildImageViewer();
+        }
+
+        // 粘贴图片后的预览条：缩略图 + 说明文字 + × 移除。节点由 Build 写进 Prefab。
+        void BuildImageStrip()
+        {
+            var strip = CreateImage("ImageStrip", _cardRt, OverlaySkin.ThemeInputBackground(1), OverlaySprites.RoundedRect);
+            strip.raycastTarget = true;
+            _imageStrip = strip.rectTransform;
+
+            var thumb = new GameObject("ImageThumb", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+            thumb.transform.SetParent(_imageStrip, false);
+            _imageThumb = thumb.GetComponent<RawImage>();
+            _imageThumb.raycastTarget = false;
+            var thumbRt = _imageThumb.rectTransform;
+            thumbRt.anchorMin = thumbRt.anchorMax = new Vector2(0f, 0.5f);
+            thumbRt.pivot = new Vector2(0f, 0.5f);
+            thumbRt.anchoredPosition = new Vector2(6f, 0f);
+            thumbRt.sizeDelta = new Vector2(StripThumbSize, StripThumbSize);
+
+            _imageInfo = PlaceAnchoredLabel(_imageStrip, "", 12, OverlaySkin.ThemeMuted(1), TextAnchor.MiddleLeft);
+            _imageInfo.gameObject.name = "ImageInfo";
+            _imageInfo.horizontalOverflow = HorizontalWrapMode.Overflow;
+            _imageInfo.verticalOverflow = VerticalWrapMode.Truncate;
+            var infoRt = _imageInfo.rectTransform;
+            Stretch(infoRt);
+            infoRt.offsetMin = new Vector2(6f + StripThumbSize + 8f, 0f);
+            infoRt.offsetMax = new Vector2(-30f, 0f);
+
+            var remove = CreateImage("ImageRemove", _imageStrip, Color.clear, OverlaySprites.Circle);
+            remove.raycastTarget = true;
+            var removeRt = remove.rectTransform;
+            removeRt.anchorMin = removeRt.anchorMax = new Vector2(1f, 0.5f);
+            removeRt.pivot = new Vector2(1f, 0.5f);
+            removeRt.anchoredPosition = new Vector2(-4f, 0f);
+            removeRt.sizeDelta = new Vector2(22f, 22f);
+            CreateIconPlaceholder(removeRt, 12f);
+
+            _imageStrip.gameObject.SetActive(false);
+        }
+
+        // 全屏大图层：点任意位置关闭。放在聊天根下、卡片之后，所以盖在卡片上面。
+        void BuildImageViewer()
+        {
+            var viewer = CreateImage("ImageViewer", transform, new Color(0f, 0f, 0f, 0.78f), null);
+            viewer.type = Image.Type.Simple;
+            viewer.raycastTarget = true;
+            Stretch(viewer.rectTransform);
+            _imageViewer = viewer.gameObject;
+
+            var picture = new GameObject("ViewerImage", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+            picture.transform.SetParent(viewer.rectTransform, false);
+            _viewerImage = picture.GetComponent<RawImage>();
+            _viewerImage.raycastTarget = false;
+            var pictureRt = _viewerImage.rectTransform;
+            pictureRt.anchorMin = pictureRt.anchorMax = pictureRt.pivot = new Vector2(0.5f, 0.5f);
+            pictureRt.anchoredPosition = Vector2.zero;
+
+            _imageViewer.SetActive(false);
         }
 
         void ApplyLayout()
@@ -861,9 +950,12 @@ namespace CrazyChat.Overlay
             }
 
             PlaceReplyBar();
+            PlaceImageStrip();
         }
 
-        float ComposerChrome => ComposerHeight + (_replyTarget != null ? ReplyBarHeight : 0f);
+        float StripChrome => _stagedImage != null ? ImageStripHeight + ImageStripGap : 0f;
+
+        float ComposerChrome => ComposerHeight + (_replyTarget != null ? ReplyBarHeight : 0f) + StripChrome;
 
         void ToggleHistory()
         {
@@ -903,11 +995,32 @@ namespace CrazyChat.Overlay
 
             var text = _input.text;
             var target = _replyTarget;
-            var sent = _chat.Send(
-                _friendId,
-                text,
-                target != null ? target.id : null,
-                target != null ? target.text : null);
+            bool sent;
+            if (_stagedImage != null)
+            {
+                sent = _chat.SendImage(
+                    _friendId,
+                    text,
+                    target != null ? target.id : null,
+                    target != null ? target.SummaryText() : null,
+                    _stagedImage,
+                    out var error);
+                if (!sent)
+                {
+                    // 失败时图片和文字都保留，让用户移除图片或重试。
+                    ShowImageError(error);
+                    return;
+                }
+            }
+            else
+            {
+                sent = _chat.Send(
+                    _friendId,
+                    text,
+                    target != null ? target.id : null,
+                    target != null ? target.SummaryText() : null);
+            }
+
             if (!sent)
             {
                 return;
@@ -919,6 +1032,7 @@ namespace CrazyChat.Overlay
             }
 
             ClearDraft(_friendId);
+            ClearStagedImage(false);
 
             // 发出去之后只保留气泡上的摘要，输入框上的「回复 xx」取消。
             _replyTarget = null;
@@ -1058,7 +1172,168 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.Escape)) Hide();
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                // 大图层打开时 Esc 只关大图层，不关聊天。
+                if (ViewerOpen) CloseViewer(true);
+                else Hide();
+                return;
+            }
+
+            if (HasKeyboardFocus && !ViewerOpen && IsPasteChord()) TryPasteImage();
+        }
+
+        static bool IsPasteChord()
+        {
+            return Input.GetKeyDown(KeyCode.V) &&
+                   (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl));
+        }
+
+        // 剪贴板有文字时放行输入框自带的文字粘贴；只有图片才暂存。
+        void TryPasteImage()
+        {
+            if (_input == null || !_input.isFocused || OverlayClipboardImage.HasText())
+            {
+                return;
+            }
+
+            if (OverlayClipboardImage.TryGetImage(out var texture))
+            {
+                StageImage(texture);
+            }
+        }
+
+        void StageImage(Texture2D texture)
+        {
+            if (_stagedImage != null) Destroy(_stagedImage);
+            _stagedImage = texture;
+            _imageError = null;
+            RefreshImageStrip();
+            ApplyComposerLayout();
+            Refresh();
+        }
+
+        void RemoveStagedImage()
+        {
+            ClearStagedImage(true);
+            KeepInputFocused();
+        }
+
+        void ClearStagedImage(bool refresh)
+        {
+            var had = _stagedImage != null;
+            if (had) Destroy(_stagedImage);
+            _stagedImage = null;
+            _imageError = null;
+            RefreshImageStrip();
+            if (refresh && had && IsOpen)
+            {
+                ApplyComposerLayout();
+                Refresh();
+            }
+        }
+
+        void ShowImageError(string error)
+        {
+            _imageError = string.IsNullOrEmpty(error) ? "发送失败" : error;
+            RefreshImageStrip();
+        }
+
+        void RefreshImageStrip()
+        {
+            if (_imageStrip == null) return;
+            var visible = _stagedImage != null && IsOpen;
+            _imageStrip.gameObject.SetActive(visible);
+            if (!visible) return;
+
+            if (_imageThumb != null)
+            {
+                _imageThumb.texture = _stagedImage;
+                var scale = Mathf.Min(StripThumbSize / _stagedImage.width, StripThumbSize / _stagedImage.height);
+                _imageThumb.rectTransform.sizeDelta =
+                    new Vector2(_stagedImage.width * scale, _stagedImage.height * scale);
+            }
+
+            if (_imageInfo != null)
+            {
+                var failed = !string.IsNullOrEmpty(_imageError);
+                _imageInfo.text = failed
+                    ? _imageError + "，请移除后重试"
+                    : "已粘贴图片 " + _stagedImage.width + "×" + _stagedImage.height;
+                _imageInfo.color = failed ? ImageErrorColor : OverlaySkin.ThemeMuted(CurrentTheme);
+            }
+        }
+
+        void PlaceImageStrip()
+        {
+            RefreshImageStrip();
+            if (_imageStrip == null || !_imageStrip.gameObject.activeSelf) return;
+
+            _imageStrip.anchorMin = new Vector2(0f, 0f);
+            _imageStrip.anchorMax = new Vector2(1f, 0f);
+            _imageStrip.pivot = new Vector2(0f, 0f);
+            // 输入框之上先放回复条（如有），预览条在回复条之上。
+            _imageStrip.anchoredPosition = new Vector2(WindowInset,
+                WindowInset + 28f + 4f + (_replyTarget != null ? ReplyBarHeight : 0f));
+            _imageStrip.sizeDelta = new Vector2(-WindowInset * 2f, ImageStripHeight);
+        }
+
+        bool ViewerOpen => _imageViewer != null && _imageViewer.activeSelf;
+
+        void OpenViewer(OverlayChatMessage msg)
+        {
+            if (_imageViewer == null || _viewerImage == null || msg == null) return;
+            var texture = LoadThumb(msg.image);
+            if (texture == null) return;
+
+            // 先让输入框正常失焦：这样 Esc 只关大图层，不会触发输入框的取消并还原文字。
+            if (_input != null) _input.DeactivateInputField();
+
+            var area = ((RectTransform)transform).rect.size;
+            var fit = Mathf.Min(1f, area.x * ViewerFill / texture.width, area.y * ViewerFill / texture.height);
+            _viewerImage.texture = texture;
+            _viewerImage.rectTransform.sizeDelta = new Vector2(texture.width * fit, texture.height * fit);
+            _imageViewer.SetActive(true);
+            _imageViewer.transform.SetAsLastSibling();
+        }
+
+        void CloseViewer() => CloseViewer(true);
+
+        void CloseViewer(bool refocus)
+        {
+            if (!ViewerOpen) return;
+            _imageViewer.SetActive(false);
+            if (_viewerImage != null) _viewerImage.texture = null;
+            if (refocus && IsOpen) KeepInputFocused();
+        }
+
+        // 气泡缩略图和大图共用的解码结果；文件缺失或无法解码返回 null（按已清理显示）。
+        Texture2D LoadThumb(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return null;
+            if (_thumbs.TryGetValue(file, out var cached)) return cached;
+
+            Texture2D texture = null;
+            var bytes = OverlayChatImageFiles.Load(file);
+            if (bytes != null)
+            {
+                var decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                if (decoded.LoadImage(bytes, false)) texture = decoded;
+                else Destroy(decoded);
+            }
+
+            _thumbs[file] = texture;
+            return texture;
+        }
+
+        void ReleaseThumbs()
+        {
+            foreach (var pair in _thumbs)
+            {
+                if (pair.Value != null) Destroy(pair.Value);
+            }
+
+            _thumbs.Clear();
         }
         void LateUpdate()
         {
@@ -1297,6 +1572,15 @@ namespace CrazyChat.Overlay
             text.rectTransform.offsetMin = new Vector2(8f, 6f);
             text.rectTransform.offsetMax = new Vector2(-8f, -6f);
 
+            var thumb = new GameObject("Thumb", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage))
+                .GetComponent<RawImage>();
+            thumb.transform.SetParent(bubbleRt, false);
+            thumb.raycastTarget = true;
+            var thumbRt = thumb.rectTransform;
+            thumbRt.anchorMin = thumbRt.anchorMax = new Vector2(0f, 1f);
+            thumbRt.pivot = new Vector2(0f, 1f);
+            thumb.gameObject.SetActive(false);
+
             var time = PlaceAnchoredLabel(rt, "", 11, Color.white, TextAnchor.MiddleCenter);
             var timeRt = time.rectTransform;
             timeRt.anchorMin = new Vector2(0f, 1f);
@@ -1314,14 +1598,35 @@ namespace CrazyChat.Overlay
                 BubbleRt = bubbleRt,
                 Text = text,
                 Quote = quote,
-                Time = time
+                Time = time,
+                Thumb = thumb
             };
         }
 
         float BindRow(ChatRow row, OverlayChatMessage msg, OverlayChatMessage previous)
         {
             var mine = msg != null && msg.mine;
-            var text = msg != null ? msg.text : "";
+            var text = msg != null ? msg.text ?? "" : "";
+            // 图片：存在且能解码才显示缩略图；已被清理或文件丢失显示占位文字。
+            var imageTexture = msg != null ? LoadThumb(msg.image) : null;
+            var imageMissing = msg != null &&
+                               (msg.imageGone || (!string.IsNullOrEmpty(msg.image) && imageTexture == null));
+            if (imageMissing)
+            {
+                text = text.Length == 0 ? "[图片已清理]" : "[图片已清理]\n" + text;
+            }
+
+            var hasText = text.Length > 0;
+            var hasImage = imageTexture != null;
+            var imageW = 0f;
+            var imageH = 0f;
+            if (hasImage)
+            {
+                var imageScale = Mathf.Min(1f, BubbleImageMaxSide / Mathf.Max(imageTexture.width, imageTexture.height));
+                imageW = imageTexture.width * imageScale;
+                imageH = imageTexture.height * imageScale;
+            }
+
             var theme = _view != null && _view.Settings != null ? _view.Settings.SettingsTheme : 1;
             var stamp = TimeSeparator(msg, previous);
             row.Time.gameObject.SetActive(stamp != null);
@@ -1345,8 +1650,17 @@ namespace CrazyChat.Overlay
             row.Text.text = text;
             row.Text.alignment = TextAnchor.UpperLeft;
             var quoteBlock = hasQuote ? QuoteLine + 2f : 0f;
+            var imageBlock = hasImage ? imageH + (hasText ? 4f : 0f) : 0f;
             row.Text.rectTransform.offsetMin = new Vector2(8f, 6f);
-            row.Text.rectTransform.offsetMax = new Vector2(-8f, -(6f + quoteBlock));
+            row.Text.rectTransform.offsetMax = new Vector2(-8f, -(6f + quoteBlock + imageBlock));
+            row.Thumb.gameObject.SetActive(hasImage);
+            if (hasImage)
+            {
+                row.Thumb.texture = imageTexture;
+                row.Thumb.rectTransform.anchoredPosition = new Vector2(8f, -(6f + quoteBlock));
+                row.Thumb.rectTransform.sizeDelta = new Vector2(imageW, imageH);
+                BindClick(row.Thumb, () => OpenViewer(msg));
+            }
             row.Bubble.sprite = OverlaySprites.RoundedRect;
             row.Bubble.type = Image.Type.Sliced;
             row.Bubble.color = mine
@@ -1360,7 +1674,8 @@ namespace CrazyChat.Overlay
             var windowWidth = _mode == ChatMode.History ? HistoryWidth : ChatWidth;
             var maxWidth = Mathf.Min(BubbleMaxWidth, windowWidth - 24f);
             var quoteWidth = hasQuote ? row.Quote.preferredWidth + 16f : 0f;
-            var bubbleW = Mathf.Clamp(Mathf.Max(row.Text.preferredWidth + 16f, quoteWidth), 36f, maxWidth);
+            var imageWidth = hasImage ? imageW + 16f : 0f;
+            var bubbleW = Mathf.Clamp(Mathf.Max(row.Text.preferredWidth + 16f, quoteWidth, imageWidth), 36f, maxWidth);
             row.Bubble.raycastTarget = true;
             BindClick(row.Bubble, () => SetReplyTarget(msg));
             row.BubbleRt.anchorMin = row.BubbleRt.anchorMax = mine ? new Vector2(1f, 1f) : new Vector2(0f, 1f);
@@ -1372,11 +1687,14 @@ namespace CrazyChat.Overlay
             var genSettings = row.Text.GetGenerationSettings(new Vector2(textInnerW, 16384f));
             genSettings.horizontalOverflow = HorizontalWrapMode.Wrap;
             genSettings.verticalOverflow = VerticalWrapMode.Overflow;
-            var textH = Mathf.Max(
-                16f,
-                row.Text.cachedTextGeneratorForLayout.GetPreferredHeight(text, genSettings) /
-                Mathf.Max(0.01f, row.Text.pixelsPerUnit));
-            var bubbleH = textH + 12f + quoteBlock;
+            // 纯图片消息没有文字行，高度只由图片决定。
+            var textH = hasText || !hasImage
+                ? Mathf.Max(
+                    16f,
+                    row.Text.cachedTextGeneratorForLayout.GetPreferredHeight(text, genSettings) /
+                    Mathf.Max(0.01f, row.Text.pixelsPerUnit))
+                : 0f;
+            var bubbleH = textH + 12f + quoteBlock + imageBlock;
             row.BubbleRt.sizeDelta = new Vector2(bubbleW, bubbleH);
             return bubbleH + timeOffset;
         }
@@ -1393,7 +1711,7 @@ namespace CrazyChat.Overlay
 
         void SetReplyTarget(OverlayChatMessage msg)
         {
-            if (!IsOpen || msg == null || string.IsNullOrEmpty(msg.text))
+            if (!IsOpen || msg == null || string.IsNullOrEmpty(msg.SummaryText()))
             {
                 return;
             }
@@ -1460,7 +1778,7 @@ namespace CrazyChat.Overlay
             _replyBar.SetAsLastSibling();
             if (_replyQuote != null)
             {
-                _replyQuote.text = "回复 " + Ellipsize(SingleLine(_replyTarget.text), ReplyPreviewMaxChars);
+                _replyQuote.text = "回复 " + Ellipsize(SingleLine(_replyTarget.SummaryText()), ReplyPreviewMaxChars);
                 _replyQuote.color = OverlaySkin.ThemeMuted(CurrentTheme);
             }
         }
@@ -1641,6 +1959,7 @@ namespace CrazyChat.Overlay
             public Text Text;
             public Text Quote;
             public Text Time;
+            public RawImage Thumb;
         }
     }
 }

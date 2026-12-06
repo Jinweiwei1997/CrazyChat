@@ -502,7 +502,7 @@ namespace CrazyChat.Overlay
             {
                 for (var i = 0; i < unreadMessages.Count; i++)
                 {
-                    var text = unreadMessages[i] != null ? unreadMessages[i].text : null;
+                    var text = unreadMessages[i] != null ? unreadMessages[i].SummaryText() : null;
                     if (!string.IsNullOrEmpty(text))
                     {
                         _bubbleUnread.Add(Ellipsize(text, 5));

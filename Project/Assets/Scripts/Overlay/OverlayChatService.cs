@@ -21,6 +21,9 @@ namespace CrazyChat.Overlay
         // Existing input limit is 200 UTF-16 characters; allow up to 800 UTF-8 bytes plus CC1|.
         const int MaxPayloadBytes = 804;
         const string Prefix = "CC1|";
+        // 图片消息：CC2| + OverlayChatImageCodec 载荷；老版本只认 CC1|，会直接忽略。
+        const string ImagePrefix = "CC2|";
+        const string ImageTooLargeError = "图片太大，发送失败";
 
         public OverlayChatStore Store { get; private set; }
 
@@ -105,6 +108,68 @@ namespace CrazyChat.Overlay
             }
 #endif
             return true;
+        }
+
+        /// <summary>发送一张图片（可带文字）。压缩、落盘、入库、发 P2P；失败时 error 是给用户看的提示。</summary>
+        public bool SendImage(ulong friendId, string text, string replyTo, string replyText, Texture2D image,
+            out string error)
+        {
+            error = null;
+            text = (text ?? string.Empty).Trim();
+            if (image == null || Store == null)
+            {
+                error = "没有可发送的图片";
+                return false;
+            }
+
+            if (!OverlayChatImageCodec.TryCompress(image, out var jpeg))
+            {
+                error = ImageTooLargeError;
+                return false;
+            }
+
+            var localId = 0UL;
+#if !DISABLESTEAMWORKS
+            if (SteamManager.Initialized)
+            {
+                localId = SteamUser.GetSteamID().m_SteamID;
+            }
+#endif
+            replyTo = SingleLine(replyTo);
+            replyText = Clip(SingleLine(replyText), 36);
+            var id = NextId(localId);
+            var body = OverlayChatImageCodec.EncodeBody(id, replyTo, replyText, text, jpeg);
+            if (body.Length > OverlayChatImageCodec.MaxPayloadBytes)
+            {
+                error = ImageTooLargeError;
+                return false;
+            }
+
+            var fileName = OverlayChatImageFiles.Save(friendId, id, jpeg);
+            if (fileName == null)
+            {
+                error = "图片保存失败";
+                return false;
+            }
+
+            Store.Add(friendId, text, true, localId, id, replyTo, replyText, fileName);
+
+#if !DISABLESTEAMWORKS
+            if (SteamManager.Initialized && !PlayingFriendsService.IsTestFriend(friendId))
+            {
+                SendP2P(friendId, Prepend(ImagePrefix, body));
+            }
+#endif
+            return true;
+        }
+
+        static byte[] Prepend(string prefix, byte[] body)
+        {
+            var head = Encoding.UTF8.GetBytes(prefix);
+            var bytes = new byte[head.Length + body.Length];
+            head.CopyTo(bytes, 0);
+            body.CopyTo(bytes, head.Length);
+            return bytes;
         }
 
         string NextId(ulong steamId)
@@ -213,8 +278,20 @@ namespace CrazyChat.Overlay
                     {
                         continue;
                     }
-                    var body = DecodePayload(message.m_pData, message.m_cbSize);
-                    if (Store == null || string.IsNullOrEmpty(body))
+                    var packet = CopyPacket(message.m_pData, message.m_cbSize, out var isImage);
+                    if (Store == null || packet == null)
+                    {
+                        continue;
+                    }
+
+                    if (isImage)
+                    {
+                        ReceiveImage(friendId, packet);
+                        continue;
+                    }
+
+                    var body = Encoding.UTF8.GetString(packet, Prefix.Length, packet.Length - Prefix.Length);
+                    if (string.IsNullOrEmpty(body))
                     {
                         continue;
                     }
@@ -235,11 +312,35 @@ namespace CrazyChat.Overlay
             }
         }
 
+        void ReceiveImage(ulong friendId, byte[] packet)
+        {
+            var body = new byte[packet.Length - ImagePrefix.Length];
+            Buffer.BlockCopy(packet, ImagePrefix.Length, body, 0, body.Length);
+            if (!OverlayChatImageCodec.TryDecodeBody(body, out var id, out var replyTo, out var replyText,
+                    out var text, out var jpeg))
+            {
+                Debug.LogWarning("[Overlay] 丢弃无效的图片消息（大小、格式或尺寸不符）");
+                return;
+            }
+
+            var fileName = OverlayChatImageFiles.Save(friendId, id, jpeg);
+            if (fileName == null)
+            {
+                return;
+            }
+
+            Store.Add(friendId, text, false, friendId, id, replyTo, replyText, fileName);
+        }
+
         static void SendP2P(ulong friendId, string text)
+        {
+            SendP2P(friendId, Encoding.UTF8.GetBytes(Prefix + text));
+        }
+
+        static void SendP2P(ulong friendId, byte[] bytes)
         {
             var identity = new SteamNetworkingIdentity();
             identity.SetSteamID64(friendId);
-            var bytes = Encoding.UTF8.GetBytes(Prefix + text);
             var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
             {
@@ -256,17 +357,43 @@ namespace CrazyChat.Overlay
             }
         }
 
-        static string DecodePayload(IntPtr data, int size)
+        // 先按上限判断再拷贝，避免别人发超大包撑内存；CC1 文字上限保持不变，CC2 图片上限更大。
+        static byte[] CopyPacket(IntPtr data, int size, out bool isImage)
         {
-            if (data == IntPtr.Zero || size <= Prefix.Length || size > MaxPayloadBytes)
+            isImage = false;
+            if (data == IntPtr.Zero || size <= Prefix.Length ||
+                size > ImagePrefix.Length + OverlayChatImageCodec.MaxPayloadBytes)
             {
                 return null;
             }
 
             var bytes = new byte[size];
             Marshal.Copy(data, bytes, 0, size);
-            var raw = Encoding.UTF8.GetString(bytes);
-            return raw.StartsWith(Prefix, StringComparison.Ordinal) ? raw.Substring(Prefix.Length) : null;
+            if (HasPrefix(bytes, ImagePrefix))
+            {
+                isImage = true;
+                return bytes;
+            }
+
+            return size <= MaxPayloadBytes && HasPrefix(bytes, Prefix) ? bytes : null;
+        }
+
+        static bool HasPrefix(byte[] bytes, string prefix)
+        {
+            if (bytes.Length < prefix.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < prefix.Length; i++)
+            {
+                if (bytes[i] != (byte)prefix[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 #endif
     }

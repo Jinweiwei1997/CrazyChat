@@ -46,6 +46,9 @@ namespace CrazyChat.Overlay.EditorChecks
                 Check("dib 24-bit bottom-up", Dib24BottomUp);
                 Check("dib 32-bit top-down", Dib32TopDown);
                 Check("dib rejects bad data", DibRejects);
+                Check("chat prefab image nodes wired", PrefabWired);
+                Check("service sends image locally", ServiceSendImage);
+                Check("service receives valid and rejects invalid CC2", ServiceReceiveImage);
             }
             finally
             {
@@ -326,6 +329,105 @@ namespace CrazyChat.Overlay.EditorChecks
                 "仍在的消息图片不应被删");
             OverlayChatImageFiles.Delete(files[1]);
             OverlayChatImageFiles.Delete(files[2]);
+        }
+
+        static OverlayChatService NewService(out OverlayChatStore store, out GameObject host)
+        {
+            host = new GameObject("ChatImageChecksHost");
+            host.hideFlags = HideFlags.HideAndDontSave;
+            var service = host.AddComponent<OverlayChatService>();
+            store = NewStore();
+            service.Bind(store);
+            return service;
+        }
+
+        static void ServiceSendImage()
+        {
+            var service = NewService(out var store, out var host);
+            var tex = SmoothTexture(3000, 2000);
+            try
+            {
+                Assert(service.SendImage(9UL, "  带文字  ", "peer", "引用内容", tex, out var error), "发送失败: " + error);
+                var msgs = store.GetMessages(9UL);
+                Assert(msgs.Count == 1, "应入库 1 条");
+                var m = msgs[0];
+                Assert(m.mine && m.text == "带文字", "文字或方向不对: " + m.text);
+                Assert(!string.IsNullOrEmpty(m.image) && OverlayChatImageFiles.FileSize(m.image) > 0, "图片文件未落盘");
+                Assert(m.replyTo == "peer" && m.replyText == "引用内容", "回复字段丢失");
+                Assert(OverlayChatImageFiles.FileSize(m.image) <= OverlayChatImageCodec.MaxJpegBytes, "文件超过 400KB");
+
+                Assert(service.SendImage(9UL, "", null, null, tex, out error), "纯图片发送失败");
+                Assert(store.GetMessages(9UL).Count == 2 && store.GetLatest(9UL).text == "", "纯图片应入库且无文字");
+                Assert(!service.SendImage(9UL, "x", null, null, null, out error) && !string.IsNullOrEmpty(error),
+                    "空图片应失败并带提示");
+                foreach (var message in store.GetMessages(9UL)) OverlayChatImageFiles.Delete(message.image);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(tex);
+                UnityEngine.Object.DestroyImmediate(host);
+            }
+        }
+
+        static void ServiceReceiveImage()
+        {
+            var service = NewService(out var store, out var host);
+            try
+            {
+                var receive = typeof(OverlayChatService).GetMethod("ReceiveImage",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert(receive != null, "找不到 ReceiveImage");
+                byte[] Packet(byte[] body)
+                {
+                    var head = Encoding.UTF8.GetBytes("CC2|");
+                    var packet = new byte[head.Length + body.Length];
+                    head.CopyTo(packet, 0);
+                    body.CopyTo(packet, head.Length);
+                    return packet;
+                }
+
+                var jpeg = SampleJpeg();
+                var good = Packet(OverlayChatImageCodec.EncodeBody("../evil", "", "", "收到", jpeg));
+                receive.Invoke(service, new object[] { 77UL, good });
+                var msgs = store.GetMessages(77UL);
+                Assert(msgs.Count == 1 && !msgs[0].mine && msgs[0].text == "收到", "合法图片消息应入库");
+                Assert(msgs[0].image == "77_evil.jpg" && OverlayChatImageFiles.FileSize(msgs[0].image) == jpeg.Length,
+                    "落盘文件名不安全或缺失: " + msgs[0].image);
+                Assert(store.GetUnread(77UL) == 1, "应计入未读");
+
+                receive.Invoke(service, new object[] { 77UL, Packet(new byte[] { 9, 9, 9, 9, 9, 9, 9, 9, 9 }) });
+                Assert(store.GetMessages(77UL).Count == 1, "非法载荷不应入库");
+                OverlayChatImageFiles.Delete(msgs[0].image);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+            }
+        }
+
+        static void PrefabWired()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Resources/Prefab/UI/ChatPanel.prefab");
+            Assert(prefab != null, "找不到 ChatPanel.prefab");
+            var ui = prefab.GetComponent<OverlayChatUi>();
+            Assert(ui != null, "Prefab 缺少 OverlayChatUi");
+            var so = new SerializedObject(ui);
+            foreach (var field in new[] { "_imageStrip", "_imageThumb", "_imageInfo", "_imageViewer", "_viewerImage" })
+            {
+                var property = so.FindProperty(field);
+                Assert(property != null && property.objectReferenceValue != null, "序列化引用丢失: " + field);
+            }
+
+            var card = prefab.transform.Find("ChatCard");
+            Assert(card != null, "缺少 ChatCard");
+            Assert(card.Find("ImageStrip/ImageRemove") != null, "缺少 ImageStrip/ImageRemove");
+            Assert(card.Find("ImageStrip/ImageRemove/Icon") != null, "缺少移除按钮图标");
+            Assert(card.Find("ImageStrip/ImageThumb") != null && card.Find("ImageStrip/ImageInfo") != null,
+                "缺少预览条缩略图或说明");
+            var viewer = prefab.transform.Find("ImageViewer");
+            Assert(viewer != null && viewer.Find("ViewerImage") != null, "缺少 ImageViewer/ViewerImage");
+            Assert(!viewer.gameObject.activeSelf, "大图层默认应隐藏");
+            Assert(!card.Find("ImageStrip").gameObject.activeSelf, "预览条默认应隐藏");
         }
 
         static byte[] DibHeader(int width, int height, int bitCount, int pixelBytes)

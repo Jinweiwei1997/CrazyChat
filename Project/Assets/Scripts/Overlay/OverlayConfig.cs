@@ -176,6 +176,10 @@ namespace CrazyChat.Overlay
         public int maxCompactChatMessages = 10;
 
         [Tooltip("未读显示封顶")]
+        [Tooltip("聊天图片在本机占用的总上限（MB），超出后从最旧的图片开始清理，消息保留")]
+        [Min(1)]
+        public int maxChatImageMB = 200;
+
         [Min(1)]
         public int unreadCap = 99;
 
