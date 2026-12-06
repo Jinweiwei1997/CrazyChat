@@ -94,7 +94,8 @@ namespace CrazyChat.Overlay.Interact
             if (index == PickerSlot)
             {
                 _picker = slot.gameObject.AddComponent<OverlayInteractPicker>();
-                _picker.Bind(parent, OverlayInteractCatalog.All, _view.Settings, OnPickerReleased);
+                _picker.Bind(parent, OverlayInteractCatalog.All, OnPickerChosen,
+                    a => _view.CanAffordInteract(a.Id), ScheduleHide);
             }
             else
             {
@@ -140,8 +141,7 @@ namespace CrazyChat.Overlay.Interact
             PlaceSlot(TestMessageSlot, count);
             ApplySlotVisual(TestMessageSlot, true, "测试", false, theme);
             PlaceSlot(PickerSlot, count);
-            var remembered = _picker.RememberedAction;
-            ApplySlotVisual(PickerSlot, true, remembered != null ? "交互\n" + remembered.Label : "交互", false, theme);
+            ApplySlotVisual(PickerSlot, true, "交互", false, theme);
             _picker.ApplyTheme(theme);
             if (testFish)
             {
@@ -257,12 +257,13 @@ namespace CrazyChat.Overlay.Interact
             _hideAt = -1f;
             _showAt = -1f;
             _pendingId = 0;
+            _picker?.Close();
             if (_ring != null) _ring.SetActive(false);
         }
 
         public void NotifyChipHoverEnter(ulong friendId)
         {
-            if (friendId == 0 || _picker.IsPressed) return;
+            if (friendId == 0 || _picker.IsOpen) return;
             _hoverChip = true;
             _hideAt = -1f;
             if (_ring != null && _ring.activeSelf && _openFor == friendId)
@@ -291,7 +292,7 @@ namespace CrazyChat.Overlay.Interact
 
         void LateUpdate()
         {
-            if (_view == null || _picker.IsPressed) return;
+            if (_view == null || _picker.IsOpen) return;
 
             if (_ring != null && _ring.activeSelf && _view.TryGetChip(_openFor, out var openChip) && openChip != null)
             {
@@ -392,18 +393,15 @@ namespace CrazyChat.Overlay.Interact
                 Use(OverlayInteractCatalog.TestMessage);
         }
 
-        void OnPickerReleased(IOverlayInteractAction action)
+        void OnPickerChosen(IOverlayInteractAction action)
         {
             if (action == null || _openFor == 0 || _selfMode)
             {
                 HideMenu();
                 return;
             }
-            _view.Settings?.SetLastInteractActionId(action.Id);
+            // 列表保持打开，由 picker 在点空白时关闭。
             Use(action);
-            RefreshSlots();
-            // Give hover one update to return to the button after the list closes.
-            ScheduleHide();
         }
 
         void UseTestFriendFish()
@@ -455,9 +453,11 @@ namespace CrazyChat.Overlay.Interact
                 return;
             }
 
+            if (!_view.CanAffordInteract(action.Id))
+                return;
+
             action.Play(_fx, _view.LocalChip.FollowPosition, target.FollowPosition);
-            if (action.Id == TomatoInteractAction.ActionId)
-                _view.ApplyTomatoTapCost();
+            _view.ApplyInteractCost(action.Id);
 
             if (_service != null)
                 _service.Send(_openFor, action.Id);

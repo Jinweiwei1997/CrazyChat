@@ -3,16 +3,19 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using Random = UnityEngine.Random;
 
 namespace CrazyChat.Overlay.Interact
 {
-    public sealed class OverlayInteractPicker : MonoBehaviour, IPointerDownHandler, IPointerUpHandler,
-        IInitializePotentialDragHandler, IDragHandler
+    /// <summary>
+    /// 「交互」按钮：点击展开常驻列表（第一行「随机」，其后是 Catalog 里的特效）。
+    /// 点特效/随机只放一次，列表保持打开；点列表外的任意位置才关闭。
+    /// </summary>
+    public sealed class OverlayInteractPicker : MonoBehaviour, IPointerClickHandler
     {
         internal const float RowHeight = 36f;
         const float ListWidth = 56f;
-        const float HoldSeconds = 0.28f;
-        const float DragSlopPixels = 6f;
+        const string RandomLabel = "随机";
 
         RectTransform _ring;
         RectTransform _list;
@@ -20,42 +23,25 @@ namespace CrazyChat.Overlay.Interact
         Image[] _rows;
         Text[] _labels;
         IReadOnlyList<IOverlayInteractAction> _actions;
-        OverlayUserSettings _settings;
-        Action<IOverlayInteractAction> _released;
-        int _theme = 1;
-        int _pointerId;
-        int _pressRow;
-        int _selectedRow = -1;
-        Vector2 _pressPosition;
-        float _pressTime;
-        bool _movedFromPress;
-#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        Action<IOverlayInteractAction> _chosen;
+        Action _closed;
+        Func<IOverlayInteractAction, bool> _canUse;
         TransparentOverlayWindow _window;
-#endif
+        readonly List<IOverlayInteractAction> _pool = new List<IOverlayInteractAction>();
+        int _theme = 1;
+        int _hoverRow = -1;
+        bool _wasPointerDown;
 
-        public bool IsPressed { get; private set; }
-        bool ListVisible => _list != null && _list.gameObject.activeSelf;
-        public IOverlayInteractAction RememberedAction => _actions != null && _actions.Count > 0
-            ? _actions[RememberedRow() - 1] : null;
+        public bool IsOpen => _list != null && _list.gameObject.activeSelf;
 
         public void Bind(RectTransform ring, IReadOnlyList<IOverlayInteractAction> actions,
-            OverlayUserSettings settings, Action<IOverlayInteractAction> released)
+            Action<IOverlayInteractAction> chosen, Func<IOverlayInteractAction, bool> canUse, Action closed)
         {
             _ring = ring;
             _actions = actions;
-            _settings = settings;
-            _released = released;
-#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
-            _window = GetComponentInParent<TransparentOverlayWindow>();
-#endif
-        }
-
-        int RememberedRow()
-        {
-            var id = _settings?.LastInteractActionId;
-            for (var i = 0; i < _actions.Count; i++)
-                if (_actions[i].Id == id) return i + 1;
-            return 1;
+            _chosen = chosen;
+            _canUse = canUse;
+            _closed = closed;
         }
 
         public void ApplyTheme(int theme)
@@ -65,75 +51,51 @@ namespace CrazyChat.Overlay.Interact
             _background.color = OverlaySkin.ThemeDivider(theme);
             for (var i = 0; i < _rows.Length; i++)
             {
-                var selected = i == _selectedRow;
-                _rows[i].color = selected ? OverlaySkin.ThemeAccent(theme) : OverlaySkin.ThemeControl(theme);
-                _labels[i].color = selected ? OverlaySkin.ThemeAccentText(theme) : OverlaySkin.SettingsThemeText(theme);
+                var usable = RowUsable(i);
+                var hover = i == _hoverRow && usable;
+                _rows[i].color = hover ? OverlaySkin.ThemeAccent(theme) : OverlaySkin.ThemeControl(theme);
+                var text = hover ? OverlaySkin.ThemeAccentText(theme) : OverlaySkin.SettingsThemeText(theme);
+                if (!usable) text.a *= 0.4f;
+                _labels[i].color = text;
+                _rows[i].GetComponent<Button>().interactable = usable;
             }
         }
 
-        public void OnPointerDown(PointerEventData data)
+        // 行 0 是「随机」：至少有一个放得起的特效才可用；其余按点数是否够放。
+        bool RowUsable(int row)
         {
-            if (IsPressed || data.button != PointerEventData.InputButton.Left ||
-                _ring == null || _actions == null || _actions.Count == 0) return;
-
-            IsPressed = true;
-            _pointerId = data.pointerId;
-            _pressRow = RememberedRow();
-            _pressPosition = data.position;
-            _pressTime = Time.unscaledTime;
-            _movedFromPress = false;
+            if (_actions == null) return false;
+            if (row > 0) return _canUse == null || _canUse(_actions[row - 1]);
+            for (var i = 0; i < _actions.Count; i++)
+                if (_canUse == null || _canUse(_actions[i])) return true;
+            return false;
         }
 
-        public void OnInitializePotentialDrag(PointerEventData data)
+        public void OnPointerClick(PointerEventData data)
         {
-            if (IsPressed && data.pointerId == _pointerId) data.useDragThreshold = false;
+            if (data.button != PointerEventData.InputButton.Left || _ring == null ||
+                _actions == null || _actions.Count == 0) return;
+            if (IsOpen) Close();
+            else Open();
         }
 
-        public void OnDrag(PointerEventData data)
+        void Open()
         {
-            if (!IsPressed || data.pointerId != _pointerId) return;
-            var position = data.position;
-#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
-            if (_window != null && !_window.TryGetPointerPosition(out position)) position = new Vector2(-1f, -1f);
-#endif
-            UpdateGesture(position);
-        }
-
-        void UpdateGesture(Vector2 position)
-        {
-            if ((position - _pressPosition).sqrMagnitude > DragSlopPixels * DragSlopPixels)
-                _movedFromPress = true;
-            var opening = !ListVisible;
-            if (opening)
-            {
-                if (!_movedFromPress && Time.unscaledTime - _pressTime < HoldSeconds) return;
-                EnsureList();
-                PlaceList();
-                _list.SetAsLastSibling();
-                _list.gameObject.SetActive(true);
-            }
-            var row = RowAt(position);
-            if (!opening && row == _selectedRow) return;
-            _selectedRow = row;
+            EnsureList();
+            PlaceList();
+            _hoverRow = -1;
+            _list.SetAsLastSibling();
+            _list.gameObject.SetActive(true);
             ApplyTheme(_theme);
+            _wasPointerDown = TransparentOverlayWindow.IsPrimaryPointerDown;
         }
 
-        public void OnPointerUp(PointerEventData data)
+        public void Close()
         {
-            if (!IsPressed || data.pointerId != _pointerId || data.button != PointerEventData.InputButton.Left) return;
-            var position = data.position;
-#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
-            // Ignore synthetic releases and use the actual pointer when it leaves the overlay.
-            if (TransparentOverlayWindow.IsPrimaryPointerDown || (_window != null && !_window.TryGetPointerPosition(out position)))
-            {
-                Finish(null);
-                return;
-            }
-#endif
-            UpdateGesture(position);
-            var row = ListVisible ? _selectedRow : _pressRow;
-            if (!ListVisible && !RectTransformUtility.RectangleContainsScreenPoint((RectTransform)transform, position)) row = -1;
-            Finish(row > 0 ? _actions[row - 1] : null);
+            if (!IsOpen) return;
+            _list.gameObject.SetActive(false);
+            _hoverRow = -1;
+            _closed?.Invoke();
         }
 
         void EnsureList()
@@ -143,7 +105,7 @@ namespace CrazyChat.Overlay.Interact
             if (_list != null) Destroy(_list.gameObject);
             var list = new GameObject("InteractionChoices", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             _background = list.GetComponent<Image>();
-            // Keep hover events within the visible choices while the original button owns the press.
+            // 缝隙也挡住点击，避免点到列表缝隙被当成点空白。
             _background.raycastTarget = true;
             _list = _background.rectTransform;
             _list.SetParent(_ring, false);
@@ -153,15 +115,22 @@ namespace CrazyChat.Overlay.Interact
             _labels = new Text[count];
             for (var i = 0; i < count; i++)
             {
-                var row = new GameObject("Choice" + i, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                var row = new GameObject("Choice" + i, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image),
+                    typeof(Button));
                 row.transform.SetParent(_list, false);
                 var image = row.GetComponent<Image>();
-                image.raycastTarget = false;
+                image.raycastTarget = true;
                 var rect = image.rectTransform;
                 rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 1f);
                 rect.sizeDelta = new Vector2(ListWidth, i == count - 1 ? RowHeight : RowHeight - 1f);
                 rect.anchoredPosition = Vector2.down * (i * RowHeight);
                 _rows[i] = image;
+
+                var button = row.GetComponent<Button>();
+                button.transition = Selectable.Transition.None;
+                var captured = i;
+                button.onClick.AddListener(() => ChooseRow(captured));
+                OverlayHoverRelay.Bind(row, () => SetHover(captured), () => SetHover(-1, captured));
 
                 var label = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text))
                     .GetComponent<Text>();
@@ -180,9 +149,18 @@ namespace CrazyChat.Overlay.Interact
             }
         }
 
+        void SetHover(int row, int leaving = -1)
+        {
+            // 离开某行时，只有当前悬停的正是它才清空，避免挤掉相邻行刚进入的状态。
+            if (row < 0 && leaving >= 0 && _hoverRow != leaving) return;
+            if (_hoverRow == row) return;
+            _hoverRow = row;
+            ApplyTheme(_theme);
+        }
+
         void PlaceList()
         {
-            _labels[0].text = "取消";
+            _labels[0].text = RandomLabel;
             for (var i = 0; i < _actions.Count; i++) _labels[i + 1].text = _actions[i].Label;
 
             var button = (RectTransform)transform;
@@ -190,60 +168,66 @@ namespace CrazyChat.Overlay.Interact
             RectTransformUtility.ScreenPointToLocalPointInRectangle(_ring, Vector2.zero, null, out var min);
             RectTransformUtility.ScreenPointToLocalPointInRectangle(_ring, FriendOverlayView.OverlayPixelSize, null, out var max);
             var scale = Mathf.Min(1f, (max.x - min.x) / ListWidth, (max.y - min.y) / _list.rect.height);
-            // When a row must shrink below the source button size, keep the press inside the list.
-            if (scale < 1f &&
-                RectTransformUtility.ScreenPointToLocalPointInRectangle(_ring, _pressPosition, null, out var pressed))
-                center = pressed;
             _list.localScale = Vector3.one * scale;
             var halfWidth = ListWidth * scale * 0.5f;
             var x = Mathf.Clamp(center.x, min.x + halfWidth, max.x - halfWidth);
-            // Keep the remembered action over the button when the screen has enough space.
-            var top = Mathf.Clamp(center.y + RowHeight * scale * (_pressRow + 0.5f), min.y + _list.rect.height * scale, max.y);
+            // 「随机」行盖在按钮上，其余向下展开；屏幕不够时整体上移。
+            var top = Mathf.Clamp(center.y + RowHeight * scale * 0.5f, min.y + _list.rect.height * scale, max.y);
             _list.localPosition = new Vector3(x, top, 0f);
         }
 
-        int RowAt(Vector2 position)
+        void ChooseRow(int row)
         {
-            var bounds = FriendOverlayView.OverlayPixelSize;
-            if (position.x < 0f || position.y < 0f || position.x >= bounds.x || position.y >= bounds.y) return -1;
-            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(_list, position, null, out var local) ||
-                !_list.rect.Contains(local)) return -1;
-            if (!_movedFromPress) return _pressRow;
-            return Mathf.Clamp(Mathf.FloorToInt(-local.y / RowHeight), 0, _rows.Length - 1);
-        }
+            if (!IsOpen || !RowUsable(row)) return;
+            IOverlayInteractAction action;
+            if (row == 0)
+            {
+                _pool.Clear();
+                for (var i = 0; i < _actions.Count; i++)
+                    if (_canUse == null || _canUse(_actions[i])) _pool.Add(_actions[i]);
+                if (_pool.Count == 0) return;
+                action = _pool[Random.Range(0, _pool.Count)];
+            }
+            else
+            {
+                action = _actions[row - 1];
+            }
 
-        void Finish(IOverlayInteractAction choice)
-        {
-            if (!IsPressed) return;
-            IsPressed = false;
-            if (_list != null) _list.gameObject.SetActive(false);
-            _released?.Invoke(choice);
+            _chosen?.Invoke(action);
+            // 扣点后重新判断各行是否还放得起。
+            ApplyTheme(_theme);
         }
 
         void LateUpdate()
         {
-            if (!IsPressed) return;
-#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
-            // Release events normally ran in EventSystem.Update. A missing event cancels the gesture.
-            if (!TransparentOverlayWindow.IsPrimaryPointerDown)
-            {
-                Finish(null);
-                return;
-            }
-#endif
-            if (!ListVisible && Time.unscaledTime - _pressTime >= HoldSeconds)
-                UpdateGesture(_pressPosition);
+            if (!IsOpen) return;
+            var down = TransparentOverlayWindow.IsPrimaryPointerDown;
+            var pressed = down && !_wasPointerDown;
+            _wasPointerDown = down;
+
+            if (pressed && IsPointerOutside()) Close();
+            else ApplyTheme(_theme);
+        }
+
+        bool IsPointerOutside()
+        {
+            if (_window == null) _window = GetComponentInParent<TransparentOverlayWindow>();
+            var position = (Vector2)Input.mousePosition;
+            if (_window != null && !_window.TryGetPointerPosition(out position)) return true;
+            // 点在列表或「交互」按钮上都不算空白。
+            return !RectTransformUtility.RectangleContainsScreenPoint(_list, position)
+                && !RectTransformUtility.RectangleContainsScreenPoint((RectTransform)transform, position);
         }
 
         void OnApplicationFocus(bool focused)
         {
-            if (!focused) Finish(null);
+            if (!focused) Close();
         }
 
         void OnDisable()
         {
-            IsPressed = false;
             if (_list != null) _list.gameObject.SetActive(false);
+            _hoverRow = -1;
         }
 
         void OnDestroy()

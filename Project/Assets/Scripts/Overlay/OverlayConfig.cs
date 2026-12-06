@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using CrazyChat.Overlay.Fishing;
+using CrazyChat.Overlay.Interact;
 using UnityEngine;
 
 namespace CrazyChat.Overlay
@@ -175,11 +176,11 @@ namespace CrazyChat.Overlay
         [Min(1)]
         public int maxCompactChatMessages = 10;
 
-        [Tooltip("未读显示封顶")]
         [Tooltip("聊天图片在本机占用的总上限（MB），超出后从最旧的图片开始清理，消息保留")]
         [Min(1)]
         public int maxChatImageMB = 200;
 
+        [Tooltip("未读显示封顶")]
         [Min(1)]
         public int unreadCap = 99;
 
@@ -200,9 +201,8 @@ namespace CrazyChat.Overlay
         [Min(0f)]
         public float hoverOpenSeconds = 0.2f;
 
-        [Tooltip("扔番茄扣点击")]
-        [Min(0)]
-        public int tomatoTapCost = 1000;
+        [Tooltip("每个互动特效的点击扣除（actionId 对应 Catalog 里的 Id；0＝免费；点数不够就不能放）")]
+        public OverlayInteractCost[] interactCosts = DefaultInteractCosts();
 
         [Tooltip("烟花爆开半径＝几个头像宽（再乘设置里的烟花大小）")]
         [Range(0.5f, 8f)]
@@ -288,6 +288,79 @@ namespace CrazyChat.Overlay
             };
         }
 
+        static OverlayInteractCost[] DefaultInteractCosts()
+        {
+            var actions = OverlayInteractCatalog.All;
+            var costs = new OverlayInteractCost[actions.Count];
+            for (var i = 0; i < costs.Length; i++)
+            {
+                costs[i] = new OverlayInteractCost
+                {
+                    actionId = actions[i].Id,
+                    cost = actions[i].Id == TomatoInteractAction.ActionId ? 100 : 0
+                };
+            }
+
+            return costs;
+        }
+
+        readonly HashSet<string> _missingCostWarned = new HashSet<string>();
+
+        /// <summary>某个互动特效要扣多少点击；列表里没有这一项按 0 处理并警告一次。</summary>
+        public int GetInteractCost(string actionId)
+        {
+            if (string.IsNullOrEmpty(actionId))
+            {
+                return 0;
+            }
+
+            if (interactCosts != null)
+            {
+                for (var i = 0; i < interactCosts.Length; i++)
+                {
+                    var entry = interactCosts[i];
+                    if (entry != null && entry.actionId == actionId)
+                    {
+                        return Mathf.Max(0, entry.cost);
+                    }
+                }
+            }
+
+            if (_missingCostWarned.Add(actionId))
+            {
+                Debug.LogWarning("[Overlay] OverlayConfig.interactCosts 缺少互动「" + actionId + "」的扣点配置，按 0 处理");
+            }
+
+            return 0;
+        }
+
+#if UNITY_EDITOR
+        void OnValidate()
+        {
+            // 新增特效登记进 Catalog 后，编辑器里自动补一行（默认 0），避免漏配。
+            var actions = OverlayInteractCatalog.All;
+            var list = new List<OverlayInteractCost>(interactCosts ?? Array.Empty<OverlayInteractCost>());
+            var changed = false;
+            for (var i = 0; i < actions.Count; i++)
+            {
+                var id = actions[i].Id;
+                if (list.Exists(e => e != null && e.actionId == id))
+                {
+                    continue;
+                }
+
+                list.Add(new OverlayInteractCost { actionId = id, cost = 0 });
+                changed = true;
+            }
+
+            if (changed)
+            {
+                interactCosts = list.ToArray();
+                UnityEditor.EditorUtility.SetDirty(this);
+            }
+        }
+#endif
+
         public string FormatUnread(int count)
         {
             var cap = Mathf.Max(1, unreadCap);
@@ -321,5 +394,16 @@ namespace CrazyChat.Overlay
 
             return CreateInstance<OverlayConfig>();
         }
+    }
+
+    [Serializable]
+    public sealed class OverlayInteractCost
+    {
+        [Tooltip("互动 Id，对应 OverlayInteractCatalog 里的 Id")]
+        public string actionId;
+
+        [Tooltip("放一次扣多少点击；0＝免费")]
+        [Min(0)]
+        public int cost;
     }
 }

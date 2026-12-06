@@ -499,15 +499,21 @@ namespace CrazyChat.Overlay
             LocalChip?.SetTapCount(_stats.Count);
         }
 
-        public void ApplyTomatoTapCost()
+        public int GetInteractCost(string actionId)
         {
-            if (_stats == null)
-            {
-                return;
-            }
+            return Config != null ? Config.GetInteractCost(actionId) : 0;
+        }
 
-            var cost = Config != null ? Mathf.Max(0, Config.tomatoTapCost) : 1000;
-            if (cost <= 0)
+        public bool CanAffordInteract(string actionId)
+        {
+            var cost = GetInteractCost(actionId);
+            return cost <= 0 || (_stats != null && _stats.Count >= cost);
+        }
+
+        public void ApplyInteractCost(string actionId)
+        {
+            var cost = GetInteractCost(actionId);
+            if (_stats == null || cost <= 0)
             {
                 return;
             }
