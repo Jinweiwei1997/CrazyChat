@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace CrazyChat.Overlay
@@ -14,6 +15,24 @@ namespace CrazyChat.Overlay
         public bool mine;
         public string replyTo;
         public string replyText;
+        public string image;
+        public bool imageGone;
+
+        /// <summary>桌上气泡、麻袋、回复引用用的文字：文字 → [图片] → [图片已清理]。</summary>
+        public string SummaryText()
+        {
+            if (!string.IsNullOrEmpty(text))
+            {
+                return text;
+            }
+
+            if (!string.IsNullOrEmpty(image))
+            {
+                return "[图片]";
+            }
+
+            return imageGone ? "[图片已清理]" : string.Empty;
+        }
     }
 
     public sealed class OverlayChatStore
@@ -22,6 +41,7 @@ namespace CrazyChat.Overlay
 
         int _maxPerFriend = 200;
         int _maxStored = 12800;
+        long _maxImageBytes = 200L * 1024 * 1024;
 
         readonly Dictionary<ulong, List<OverlayChatMessage>> _threads = new Dictionary<ulong, List<OverlayChatMessage>>();
         readonly Dictionary<ulong, int> _unread = new Dictionary<ulong, int>();
@@ -38,10 +58,77 @@ namespace CrazyChat.Overlay
             _maxStored = Mathf.Max(1, max);
         }
 
+        /// <summary>false 时不读写聊天 JSON（仅供 Editor 检查使用）。</summary>
+        public bool PersistToDisk { get; set; } = true;
+
+        public void SetMaxImageBytes(long max)
+        {
+            _maxImageBytes = Math.Max(1L, max);
+        }
+
+        // 图片文件随消息生命周期：消息被裁掉时一并删除。
+        static void Discard(OverlayChatMessage message)
+        {
+            if (message != null && !string.IsNullOrEmpty(message.image))
+            {
+                OverlayChatImageFiles.Delete(message.image);
+            }
+        }
+
+        // 图片总量超限时，从最旧的图片开始删文件；消息保留，标记 imageGone。
+        void EnforceImageBudget()
+        {
+            var entries = new List<KeyValuePair<OverlayChatMessage, long>>();
+            var total = 0L;
+            foreach (var pair in _threads)
+            {
+                for (var i = 0; i < pair.Value.Count; i++)
+                {
+                    var message = pair.Value[i];
+                    if (message == null || string.IsNullOrEmpty(message.image))
+                    {
+                        continue;
+                    }
+
+                    var size = OverlayChatImageFiles.FileSize(message.image);
+                    if (size <= 0)
+                    {
+                        message.image = string.Empty;
+                        message.imageGone = true;
+                        continue;
+                    }
+
+                    entries.Add(new KeyValuePair<OverlayChatMessage, long>(message, size));
+                    total += size;
+                }
+            }
+
+            if (total <= _maxImageBytes)
+            {
+                return;
+            }
+
+            // OrderBy 稳定：同一秒内保持枚举（插入）顺序。
+            var ordered = entries.OrderBy(e => e.Key.time).ToList();
+            for (var i = 0; i < ordered.Count && total > _maxImageBytes; i++)
+            {
+                var message = ordered[i].Key;
+                Discard(message);
+                message.image = string.Empty;
+                message.imageGone = true;
+                total -= ordered[i].Value;
+            }
+        }
+
         public void Load()
         {
             _threads.Clear();
             _unread.Clear();
+            if (!PersistToDisk)
+            {
+                return;
+            }
+
             var json = ReadLocal();
             if (string.IsNullOrEmpty(json))
             {
@@ -81,6 +168,11 @@ namespace CrazyChat.Overlay
 
         public void Save()
         {
+            if (!PersistToDisk)
+            {
+                return;
+            }
+
             var data = new ChatFile { threads = new List<ThreadFile>() };
             foreach (var pair in _threads)
             {
@@ -178,8 +270,15 @@ namespace CrazyChat.Overlay
 
         public void Add(ulong friendId, string text, bool mine, ulong fromId, string id, string replyTo, string replyText)
         {
+            Add(friendId, text, mine, fromId, id, replyTo, replyText, null);
+        }
+
+        public void Add(ulong friendId, string text, bool mine, ulong fromId, string id, string replyTo,
+            string replyText, string image)
+        {
             text = (text ?? string.Empty).Trim();
-            if (text.Length == 0)
+            image = image ?? string.Empty;
+            if (text.Length == 0 && image.Length == 0)
             {
                 return;
             }
@@ -203,11 +302,13 @@ namespace CrazyChat.Overlay
                 time = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 mine = mine,
                 replyTo = replyTo ?? string.Empty,
-                replyText = replyText ?? string.Empty
+                replyText = replyText ?? string.Empty,
+                image = image
             });
 
             while (list.Count > _maxPerFriend)
             {
+                Discard(list[0]);
                 list.RemoveAt(0);
             }
 
@@ -218,6 +319,10 @@ namespace CrazyChat.Overlay
 
             TrimStored();
             ClampUnread(friendId);
+            if (image.Length > 0)
+            {
+                EnforceImageBudget();
+            }
 
             Save();
             Changed?.Invoke();
@@ -273,6 +378,7 @@ namespace CrazyChat.Overlay
 
                 while (list.Count > perFriend)
                 {
+                    Discard(list[0]);
                     list.RemoveAt(0);
                     changed = true;
                 }
@@ -340,6 +446,7 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
+            Discard(list[0]);
             list.RemoveAt(0);
             if (list.Count == 0)
             {
