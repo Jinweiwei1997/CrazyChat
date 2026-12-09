@@ -20,7 +20,7 @@ namespace CrazyChat.Overlay
     }
 
     /// <summary>
-    /// 不建房间：按 OverlayConfig 轮询 Steam 好友并显示。
+    /// 根据 Steam 好友状态和 CrazyChat 发布的 Rich Presence 更新好友列表。
     /// </summary>
     public sealed class PlayingFriendsService : MonoBehaviour
     {
@@ -40,8 +40,10 @@ namespace CrazyChat.Overlay
         readonly Dictionary<ulong, Texture2D> _avatars = new Dictionary<ulong, Texture2D>();
 
 #if !DISABLESTEAMWORKS
+        const string RunningStatus = "Running CrazyChat";
         Callback<PersonaStateChange_t> _personaCallback;
         Callback<AvatarImageLoaded_t> _avatarCallback;
+        Callback<FriendRichPresenceUpdate_t> _presenceCallback;
 #endif
 
         void OnEnable()
@@ -51,7 +53,8 @@ namespace CrazyChat.Overlay
             {
                 _personaCallback = Callback<PersonaStateChange_t>.Create(OnPersonaStateChange);
                 _avatarCallback = Callback<AvatarImageLoaded_t>.Create(OnAvatarLoaded);
-                SteamFriends.SetRichPresence("status", "桌面挂件");
+                _presenceCallback = Callback<FriendRichPresenceUpdate_t>.Create(OnRichPresenceUpdate);
+                SteamFriends.SetRichPresence("status", RunningStatus);
             }
 #endif
         }
@@ -61,8 +64,10 @@ namespace CrazyChat.Overlay
 #if !DISABLESTEAMWORKS
             _personaCallback?.Dispose();
             _avatarCallback?.Dispose();
+            _presenceCallback?.Dispose();
             _personaCallback = null;
             _avatarCallback = null;
+            _presenceCallback = null;
 #endif
         }
 
@@ -168,7 +173,6 @@ namespace CrazyChat.Overlay
             var localId = SteamUser.GetSteamID();
             AddFriend(localId, SteamFriends.GetPersonaName(), true);
 
-            var myApp = SteamUtils.GetAppID();
             var maxCollect = Config != null ? Config.maxCollectFriends : 64;
             var count = SteamFriends.GetFriendCount(EFriendFlags.k_EFriendFlagImmediate);
             for (var i = 0; i < count && _visible.Count < maxCollect; i++)
@@ -185,8 +189,7 @@ namespace CrazyChat.Overlay
                     continue;
                 }
 
-                var inThisGame = SteamFriends.GetFriendGamePlayed(id, out var info) && info.m_gameID.AppID() == myApp;
-                if (!inThisGame)
+                if (SteamFriends.GetFriendRichPresence(id, "status") != RunningStatus)
                 {
                     continue;
                 }
@@ -282,6 +285,11 @@ namespace CrazyChat.Overlay
         {
             _avatars.Remove(ev.m_steamID.m_SteamID);
             Refresh();
+        }
+
+        void OnRichPresenceUpdate(FriendRichPresenceUpdate_t ev)
+        {
+            if (ev.m_nAppID == SteamUtils.GetAppID()) Refresh();
         }
 #endif
 
