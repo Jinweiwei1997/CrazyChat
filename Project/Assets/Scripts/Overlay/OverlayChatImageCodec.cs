@@ -99,6 +99,46 @@ namespace CrazyChat.Overlay
             return dst;
         }
 
+        /// <summary>解码供聊天显示的 JPEG。缩略图和大图都只保留显示用的纹理，由调用方释放。</summary>
+        internal static Texture2D DecodeForDisplay(byte[] jpeg, int maxSide = MaxDecodeSide)
+        {
+            if (!TryReadJpegSize(jpeg, out var width, out var height) ||
+                width > MaxDecodeSide || height > MaxDecodeSide) return null;
+
+            var longest = Mathf.Max(width, height);
+            var shrink = longest > maxSide;
+            var texture = new Texture2D(2, 2, TextureFormat.RGB24, longest >= maxSide * 2);
+            if (!texture.LoadImage(jpeg, markNonReadable: !shrink) ||
+                texture.width != width || texture.height != height)
+            {
+                UnityEngine.Object.Destroy(texture);
+                return null;
+            }
+            if (!shrink) return texture;
+
+            // 只读取最接近目标尺寸的较大 mip，避免为每条消息分配整张原图的像素数组。
+            var level = 0;
+            while (level + 1 < texture.mipmapCount && (longest >> (level + 1)) >= maxSide) level++;
+            var scale = (float)maxSide / longest;
+            var w = Mathf.Max(1, Mathf.RoundToInt(width * scale));
+            var h = Mathf.Max(1, Mathf.RoundToInt(height * scale));
+            var mipWidth = Mathf.Max(1, width >> level);
+            var mipHeight = Mathf.Max(1, height >> level);
+            var pixels = texture.GetPixels32(level);
+            if (mipWidth != w || mipHeight != h)
+                pixels = Downscale(pixels, mipWidth, mipHeight, w, h);
+
+            // 原地改成缩略图，避免打开历史时一批原尺寸纹理等到帧末才销毁。
+            if (!texture.Reinitialize(w, h, TextureFormat.RGBA32, false))
+            {
+                UnityEngine.Object.Destroy(texture);
+                return null;
+            }
+            texture.SetPixels32(pixels);
+            texture.Apply(false, true);
+            return texture;
+        }
+
         /// <summary>CC2 载荷体（不含前缀）：[int32 LE 头长][UTF8 头 "m\nid\nreplyTo\nreplyText\ntext"][JPEG]。</summary>
         public static byte[] EncodeBody(string id, string replyTo, string replyText, string text, byte[] jpeg)
         {

@@ -40,7 +40,7 @@ namespace CrazyChat.Overlay
         const float ImageStripHeight = 56f;
         const float ImageStripGap = 4f;
         const float StripThumbSize = 44f;
-        const float BubbleImageMaxSide = 180f;
+        const int BubbleImageMaxSide = 180;
         const float ViewerFill = 0.8f;
         static readonly Color ImageErrorColor = new Color(0.92f, 0.38f, 0.38f, 1f);
 
@@ -66,8 +66,9 @@ namespace CrazyChat.Overlay
         // 粘贴后等待发送的图片（原始剪贴板纹理）。只在当前打开的聊天窗内有效。
         Texture2D _stagedImage;
         string _imageError;
-        // 气泡缩略图与大图共用的解码缓存，聊天窗关闭时释放。
+        // 仅缓存当前会话的缩略图，大图由查看器单独持有。
         readonly Dictionary<string, Texture2D> _thumbs = new Dictionary<string, Texture2D>();
+        readonly HashSet<string> _unusedThumbs = new HashSet<string>();
         ulong _friendId;
         ChatMode _mode;
         int _compactStartIndex;
@@ -424,6 +425,7 @@ namespace CrazyChat.Overlay
             if (IsOpen && _friendId != 0)
             {
                 SaveDraftForCurrentFriend();
+                if (_friendId != friendId) ReleaseChatImages();
             }
 
             _friendId = friendId;
@@ -485,8 +487,7 @@ namespace CrazyChat.Overlay
             _friendId = 0;
             _replyTarget = null;
             ClearStagedImage(false);
-            CloseViewer(false);
-            ReleaseThumbs();
+            ReleaseChatImages();
             _compactStartIndex = 0;
             _compactMessageCount = 0;
             _sawKeyboardFocus = false;
@@ -658,6 +659,7 @@ namespace CrazyChat.Overlay
 
         void OnDisable()
         {
+            ReleaseChatImages();
             if (_chat != null && _chat.Store != null)
             {
                 _chat.Store.Changed -= OnStoreChanged;
@@ -685,7 +687,11 @@ namespace CrazyChat.Overlay
             }
             var keepPosition = change != OverlayChatStore.Change.Sent && ReadingHistory;
             if (keepPosition && change == OverlayChatStore.Change.Received) _newMessageCount++;
-            RebuildMessages(messages, keepPosition, added != 0);
+            // 只有纯文字追加可以保证旧行和已缓存的图片都没有被淘汰。
+            var appended = added != 0 && removed == 0 ? messages[messages.Count - 1] : null;
+            var appendedText = appended != null && string.IsNullOrEmpty(appended.image) && !appended.imageGone;
+            if (!appendedText) PruneThumbs(messages);
+            RebuildMessages(messages, keepPosition, appendedText);
         }
 
         void Build()
@@ -1278,8 +1284,8 @@ namespace CrazyChat.Overlay
 
         void OpenViewer(OverlayChatMessage msg)
         {
-            if (_imageViewer == null || _viewerImage == null || msg == null) return;
-            var texture = LoadThumb(msg.image);
+            if (ViewerOpen || _imageViewer == null || _viewerImage == null || msg == null) return;
+            var texture = OverlayChatImageCodec.DecodeForDisplay(OverlayChatImageFiles.Load(msg.image));
             if (texture == null) return;
 
             // 先让输入框正常失焦：这样 Esc 只关大图层，不会触发输入框的取消并还原文字。
@@ -1299,31 +1305,44 @@ namespace CrazyChat.Overlay
         {
             if (!ViewerOpen) return;
             _imageViewer.SetActive(false);
-            if (_viewerImage != null) _viewerImage.texture = null;
+            Destroy(_viewerImage.texture);
+            _viewerImage.texture = null;
             if (refocus && IsOpen) KeepInputFocused();
         }
 
-        // 气泡缩略图和大图共用的解码结果；文件缺失或无法解码返回 null（按已清理显示）。
         Texture2D LoadThumb(string file)
         {
             if (string.IsNullOrEmpty(file)) return null;
             if (_thumbs.TryGetValue(file, out var cached)) return cached;
 
-            Texture2D texture = null;
-            var bytes = OverlayChatImageFiles.Load(file);
-            if (bytes != null)
-            {
-                var decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-                if (decoded.LoadImage(bytes, false)) texture = decoded;
-                else Destroy(decoded);
-            }
-
+            var texture = OverlayChatImageCodec.DecodeForDisplay(OverlayChatImageFiles.Load(file), BubbleImageMaxSide);
             _thumbs[file] = texture;
             return texture;
         }
 
-        void ReleaseThumbs()
+        void PruneThumbs(IReadOnlyList<OverlayChatMessage> messages)
         {
+            if (_thumbs.Count == 0) return;
+            foreach (var file in _thumbs.Keys) _unusedThumbs.Add(file);
+            for (var i = messages.Count - 1; i >= 0 && _unusedThumbs.Count > 0; i--)
+                _unusedThumbs.Remove(messages[i].image);
+            foreach (var file in _unusedThumbs)
+            {
+                var texture = _thumbs[file];
+                if (texture != null) Destroy(texture);
+                _thumbs.Remove(file);
+            }
+            _unusedThumbs.Clear();
+        }
+
+        void ReleaseChatImages()
+        {
+            CloseViewer(false);
+            if (_thumbs.Count == 0) return;
+            foreach (var row in _rows)
+            {
+                if (row.Thumb != null) row.Thumb.texture = null;
+            }
             foreach (var pair in _thumbs)
             {
                 if (pair.Value != null) Destroy(pair.Value);
@@ -1430,7 +1449,7 @@ namespace CrazyChat.Overlay
             return null;
         }
 
-        void RebuildMessages(IReadOnlyList<OverlayChatMessage> messages, bool keepPosition = false, bool added = false)
+        void RebuildMessages(IReadOnlyList<OverlayChatMessage> messages, bool keepPosition = false, bool appendedText = false)
         {
             var count = messages.Count;
             var offset = _content.anchoredPosition.y;
@@ -1438,9 +1457,7 @@ namespace CrazyChat.Overlay
             var firstRow = 0;
             if (_mode == ChatMode.History)
             {
-                // Appending text leaves all previous rows intact. Images can evict older thumbnails.
-                if (added && count == _visibleMessages.Count + 1 &&
-                    string.IsNullOrEmpty(messages[count - 1].image) && !messages[count - 1].imageGone)
+                if (appendedText && count == _visibleMessages.Count + 1)
                 {
                     firstRow = _visibleMessages.Count;
                     _visibleMessages.Add(messages[count - 1]);
@@ -1690,14 +1707,8 @@ namespace CrazyChat.Overlay
 
             var hasText = text.Length > 0;
             var hasImage = imageTexture != null;
-            var imageW = 0f;
-            var imageH = 0f;
-            if (hasImage)
-            {
-                var imageScale = Mathf.Min(1f, BubbleImageMaxSide / Mathf.Max(imageTexture.width, imageTexture.height));
-                imageW = imageTexture.width * imageScale;
-                imageH = imageTexture.height * imageScale;
-            }
+            var imageW = hasImage ? imageTexture.width : 0;
+            var imageH = hasImage ? imageTexture.height : 0;
 
             var theme = _view != null && _view.Settings != null ? _view.Settings.SettingsTheme : 1;
             var stamp = TimeSeparator(msg, previous);
@@ -1725,10 +1736,10 @@ namespace CrazyChat.Overlay
             var imageBlock = hasImage ? imageH + (hasText ? 4f : 0f) : 0f;
             row.Text.rectTransform.offsetMin = new Vector2(8f, 6f);
             row.Text.rectTransform.offsetMax = new Vector2(-8f, -(6f + quoteBlock + imageBlock));
+            row.Thumb.texture = imageTexture;
             row.Thumb.gameObject.SetActive(hasImage);
             if (hasImage)
             {
-                row.Thumb.texture = imageTexture;
                 row.Thumb.rectTransform.anchoredPosition = new Vector2(8f, -(6f + quoteBlock));
                 row.Thumb.rectTransform.sizeDelta = new Vector2(imageW, imageH);
                 BindClick(row.Thumb, () => OpenViewer(msg));
