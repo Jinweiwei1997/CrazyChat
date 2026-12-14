@@ -17,14 +17,15 @@ namespace CrazyChat.Overlay
         {
             public string sessionId;
             public long startedUnix;
+            public int startedMillisecond;
             public long heartbeatUnix;
         }
 
-        public static string ToJson(string sessionId, long startedUnix, long heartbeatUnix)
+        public static string ToJson(string sessionId, long startedUnix, long heartbeatUnix, int startedMillisecond = 0)
         {
             // Minimal JSON — avoid UnityEngine.JsonUtility so console tests can link this file.
             return "{\"sessionId\":\"" + Escape(sessionId) + "\",\"startedUnix\":" + startedUnix +
-                   ",\"heartbeatUnix\":" + heartbeatUnix + "}";
+                   ",\"startedMillisecond\":" + startedMillisecond + ",\"heartbeatUnix\":" + heartbeatUnix + "}";
         }
 
         public static bool TryParse(string json, out Payload payload)
@@ -51,17 +52,20 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
+            // 旧租约只有秒级启动时间。
+            TryReadLong(json, "startedMillisecond", out var millisecond);
             payload = new Payload
             {
                 sessionId = sessionId,
                 startedUnix = started,
+                startedMillisecond = millisecond >= 0 && millisecond < 1000 ? (int)millisecond : 0,
                 heartbeatUnix = heartbeat
             };
             return true;
         }
 
         /// <summary>
-        /// Yield when another session owns a fresh lease (takeover). Stale foreign leases are ignored.
+        /// 心跳只判断存活，先启动的会话让位。同一毫秒启动时双方按相同的 ID 顺序决胜。
         /// </summary>
         public static bool ShouldYield(Payload local, Payload remote, long nowUnix, float staleAfterSeconds)
         {
@@ -77,17 +81,11 @@ namespace CrazyChat.Overlay
             }
 
             var age = nowUnix - remote.heartbeatUnix;
-            if (age < 0)
-            {
-                age = 0;
-            }
-
-            if (age > staleAfterSeconds)
-            {
-                return false;
-            }
-
-            return true;
+            if (age > staleAfterSeconds || age < -staleAfterSeconds) return false;
+            if (remote.startedUnix != local.startedUnix) return remote.startedUnix > local.startedUnix;
+            if (remote.startedMillisecond != local.startedMillisecond)
+                return remote.startedMillisecond > local.startedMillisecond;
+            return string.CompareOrdinal(remote.sessionId, local.sessionId) > 0;
         }
 
         static string Escape(string value)

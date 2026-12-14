@@ -22,8 +22,7 @@ namespace CrazyChat.Overlay
         static Mutex _mutex;
         static bool _mutexOwned;
 
-        string _sessionId;
-        long _startedUnix;
+        readonly OverlaySessionLease.Payload _session = new OverlaySessionLease.Payload();
         float _nextHeartbeatAt;
         const int MaxLeaseBytes = 4096;
         const float LeaseRequestTimeoutSeconds = 15f;
@@ -111,15 +110,16 @@ namespace CrazyChat.Overlay
 #if DISABLESTEAMWORKS || UNITY_EDITOR
             return;
 #else
-            if (!SteamManager.Initialized || _leaseActive || _exiting) return;
+            if (!OverlayCloudFiles.IsCurrentAccount || _leaseActive || _exiting) return;
 
-            _sessionId = Guid.NewGuid().ToString("N");
-            _startedUnix = NowUnix();
+            _session.sessionId = Guid.NewGuid().ToString("N");
+            _session.startedUnix = NowUnix();
+            _session.startedMillisecond = DateTimeOffset.UtcNow.Millisecond;
             _readResult = CallResult<RemoteStorageFileReadAsyncComplete_t>.Create(OnLeaseRead);
             _writeResult = CallResult<RemoteStorageFileWriteAsyncComplete_t>.Create(OnLeaseWritten);
             _leaseActive = true;
-            // Claim the session on startup; later heartbeats yield to a fresh foreign lease.
-            WriteLeaseAsync();
+            // 启动也先比较已有会话，避免旧实例的延迟写入覆盖更新的租约。
+            BeginLeaseCycle();
 #endif
         }
 
@@ -141,7 +141,7 @@ namespace CrazyChat.Overlay
             }
 
 #if !DISABLESTEAMWORKS
-            if (!SteamManager.Initialized)
+            if (!OverlayCloudFiles.IsCurrentAccount)
             {
                 _leaseActive = false;
                 return;
@@ -242,12 +242,9 @@ namespace CrazyChat.Overlay
                 }
 
                 var now = NowUnix();
-                var local = new OverlaySessionLease.Payload
-                {
-                    sessionId = _sessionId, startedUnix = _startedUnix, heartbeatUnix = now
-                };
+                if (!OverlayCloudFiles.IsCurrentAccount) return;
                 if (OverlaySessionLease.TryParse(Encoding.UTF8.GetString(buffer), out var remote) &&
-                    OverlaySessionLease.ShouldYield(local, remote, now, OverlaySessionLease.StaleAfterSeconds))
+                    OverlaySessionLease.ShouldYield(_session, remote, now, OverlaySessionLease.StaleAfterSeconds))
                 {
                     ScheduleExit("已在其他设备登录 CrazyChat");
                     return;
@@ -267,7 +264,8 @@ namespace CrazyChat.Overlay
             try
             {
                 var bytes = Encoding.UTF8.GetBytes(
-                    OverlaySessionLease.ToJson(_sessionId, _startedUnix, NowUnix()));
+                    OverlaySessionLease.ToJson(_session.sessionId, _session.startedUnix, NowUnix(),
+                        _session.startedMillisecond));
                 var call = SteamRemoteStorage.FileWriteAsync(OverlaySessionLease.FileName, bytes, (uint)bytes.Length);
                 if (call == SteamAPICall_t.Invalid)
                 {
@@ -331,6 +329,10 @@ namespace CrazyChat.Overlay
 
         static long NowUnix()
         {
+#if !DISABLESTEAMWORKS && !UNITY_EDITOR
+            var serverTime = SteamUtils.GetServerRealTime();
+            if (serverTime != 0) return serverTime;
+#endif
             return DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         }
     }
