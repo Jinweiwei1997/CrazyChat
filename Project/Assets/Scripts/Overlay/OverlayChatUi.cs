@@ -29,6 +29,7 @@ namespace CrazyChat.Overlay
         const float TimeGap = 2f;
         const long TimeSeparatorSeconds = 300L;
         const float ToolbarButtonSize = 28f;
+        const float FollowLatestDistance = 30f;
         const float SendButtonWidth = ToolbarButtonSize;
         const float HistoryButtonWidth = ToolbarButtonSize;
         const float ComposerGap = 6f;
@@ -55,6 +56,8 @@ namespace CrazyChat.Overlay
         [SerializeField] GameObject _historyButton;
         [SerializeField] ScrollRect _scroll;
         [SerializeField] RectTransform _content;
+        Image _jumpToLatest;
+        int _newMessageCount;
         [SerializeField] RectTransform _imageStrip;
         [SerializeField] RawImage _imageThumb;
         [SerializeField] Text _imageInfo;
@@ -69,7 +72,6 @@ namespace CrazyChat.Overlay
         ChatMode _mode;
         int _compactStartIndex;
         int _compactMessageCount;
-        OverlayChatMessage _compactLastMessage;
         Coroutine _refocusRoutine;
         readonly List<ChatRow> _rows = new List<ChatRow>();
         readonly List<OverlayChatMessage> _visibleMessages = new List<OverlayChatMessage>();
@@ -153,6 +155,15 @@ namespace CrazyChat.Overlay
             BindClick(FindNode(_cardRt, "Header/Close"), Hide);
             BindClick(FindNode(_cardRt, "Send"), Send);
             BindClick(FindNode(_cardRt, "History"), ToggleHistory);
+            // Keep the existing prefab status label fixed to the viewport, outside the scrolling rows.
+            _jumpToLatest = CreateImage("JumpToLatest", _scroll.viewport, Color.white, OverlaySprites.RoundedRect);
+            _jumpToLatest.gameObject.SetActive(false);
+            _status.rectTransform.SetParent(_jumpToLatest.rectTransform, false);
+            Stretch(_status.rectTransform);
+            _status.raycastTarget = false;
+            _status.gameObject.SetActive(true);
+            BindClick(_jumpToLatest, JumpToLatest);
+            _scroll.onValueChanged.AddListener(OnScrollChanged);
             BindToolbarHover(FindNode(_cardRt, "Header/Close")?.GetComponent<Image>());
             BindToolbarHover(FindNode(_cardRt, "Send")?.GetComponent<Image>());
             BindToolbarHover(FindNode(_cardRt, "History")?.GetComponent<Image>());
@@ -365,10 +376,15 @@ namespace CrazyChat.Overlay
                 }
             }
 
+            if (_jumpToLatest != null)
+            {
+                _jumpToLatest.color = OverlaySkin.ThemeAccent(theme);
+                _status.color = OverlaySkin.ThemeAccentText(theme);
+            }
             RefreshImageStrip();
             if (IsOpen && _chat != null && _chat.Store != null)
             {
-                RebuildMessages(_chat.Store.GetMessages(_friendId));
+                RebuildMessages(_chat.Store.GetMessages(_friendId), ReadingHistory);
             }
         }
 
@@ -417,13 +433,12 @@ namespace CrazyChat.Overlay
             var messages = _chat.Store.GetMessages(friendId);
             _compactStartIndex = ResolveCompactStartIndex(messages, friendId);
             _compactMessageCount = messages != null ? messages.Count : 0;
-            _compactLastMessage = _compactMessageCount > 0 ? messages[_compactMessageCount - 1] : null;
 
             ApplyLayout();
             _backdrop.SetActive(true);
             _card.SetActive(true);
             transform.SetAsLastSibling();
-            _chat.Store.MarkRead(friendId);
+            _chat.Store.SetOpenFriend(friendId);
             Refresh();
 
             _sawKeyboardFocus = false;
@@ -465,6 +480,8 @@ namespace CrazyChat.Overlay
             }
 
             _mode = ChatMode.Closed;
+            _chat?.Store?.SetOpenFriend(0);
+            UpdateJumpButton();
             _friendId = 0;
             _replyTarget = null;
             ClearStagedImage(false);
@@ -472,7 +489,6 @@ namespace CrazyChat.Overlay
             ReleaseThumbs();
             _compactStartIndex = 0;
             _compactMessageCount = 0;
-            _compactLastMessage = null;
             _sawKeyboardFocus = false;
             _openedAt = -1f;
             var window = _view != null ? _view.GetComponent<TransparentOverlayWindow>() : null;
@@ -632,6 +648,11 @@ namespace CrazyChat.Overlay
             if (_chat != null && _chat.Store != null)
             {
                 _chat.Store.Changed += OnStoreChanged;
+                if (IsOpen)
+                {
+                    _chat.Store.SetOpenFriend(_friendId);
+                    Refresh();
+                }
             }
         }
 
@@ -640,31 +661,31 @@ namespace CrazyChat.Overlay
             if (_chat != null && _chat.Store != null)
             {
                 _chat.Store.Changed -= OnStoreChanged;
+                _chat.Store.SetOpenFriend(0);
             }
         }
 
-        void OnStoreChanged()
+        void OnStoreChanged(ulong friendId, OverlayChatStore.Change change)
         {
-            if (!IsOpen || _chat == null || _chat.Store == null)
-            {
-                return;
-            }
+            if (!IsOpen || change == OverlayChatStore.Change.Read ||
+                (friendId != 0 && friendId != _friendId)) return;
 
             var messages = _chat.Store.GetMessages(_friendId);
-            var count = messages != null ? messages.Count : 0;
-            var lastMessage = count > 0 ? messages[count - 1] : null;
-            if (_mode == ChatMode.Compact &&
-                count == _compactMessageCount &&
-                !ReferenceEquals(lastMessage, _compactLastMessage) &&
-                _compactStartIndex > 0)
+            // A cap may evict old rows even when the thread length stays the same.
+            var added = change == OverlayChatStore.Change.History ? 0 : 1;
+            var removed = Mathf.Max(0, _compactMessageCount + added - messages.Count);
+            _compactStartIndex = Mathf.Max(0, _compactStartIndex - removed);
+            _compactMessageCount = messages.Count;
+            if (change == OverlayChatStore.Change.Sent)
             {
-                _compactStartIndex--;
+                // The store only reports Sent after the outgoing message has been accepted.
+                ClearStagedImage(false);
+                _replyTarget = null;
+                ApplyComposerLayout();
             }
-            _compactMessageCount = count;
-            _compactLastMessage = lastMessage;
-
-            _chat.Store.MarkRead(_friendId);
-            Refresh();
+            var keepPosition = change != OverlayChatStore.Change.Sent && ReadingHistory;
+            if (keepPosition && change == OverlayChatStore.Change.Received) _newMessageCount++;
+            RebuildMessages(messages, keepPosition, added != 0);
         }
 
         void Build()
@@ -913,12 +934,6 @@ namespace CrazyChat.Overlay
                 body.offsetMax = new Vector2(-WindowInset, -HeaderHeight - 1f);
             }
 
-            if (_status != null)
-            {
-                _status.text = string.Empty;
-                _status.gameObject.SetActive(false);
-            }
-
             var inputRt = FindNode(_cardRt, "Input") as RectTransform;
             if (inputRt != null)
             {
@@ -1032,19 +1047,6 @@ namespace CrazyChat.Overlay
             }
 
             ClearDraft(_friendId);
-            ClearStagedImage(false);
-
-            // 发出去之后只保留气泡上的摘要，输入框上的「回复 xx」取消。
-            _replyTarget = null;
-            if (_mode == ChatMode.Compact)
-            {
-                Refresh();
-            }
-            else
-            {
-                ApplyComposerLayout();
-            }
-
             KeepInputFocused();
         }
 
@@ -1208,9 +1210,7 @@ namespace CrazyChat.Overlay
             if (_stagedImage != null) Destroy(_stagedImage);
             _stagedImage = texture;
             _imageError = null;
-            RefreshImageStrip();
-            ApplyComposerLayout();
-            Refresh();
+            RefreshComposer();
         }
 
         void RemoveStagedImage()
@@ -1225,12 +1225,8 @@ namespace CrazyChat.Overlay
             if (had) Destroy(_stagedImage);
             _stagedImage = null;
             _imageError = null;
-            RefreshImageStrip();
-            if (refresh && had && IsOpen)
-            {
-                ApplyComposerLayout();
-                Refresh();
-            }
+            if (refresh && had && IsOpen) RefreshComposer();
+            else RefreshImageStrip();
         }
 
         void ShowImageError(string error)
@@ -1365,21 +1361,95 @@ namespace CrazyChat.Overlay
             }
 
             RebuildMessages(_chat.Store.GetMessages(_friendId));
-            ApplyComposerLayout();
         }
 
-        void RebuildMessages(IReadOnlyList<OverlayChatMessage> messages)
+        float HistoryBottom => Mathf.Max(0f, _content.rect.height - _scroll.viewport.rect.height);
+
+        bool ReadingHistory => _mode == ChatMode.History &&
+            HistoryBottom - _content.anchoredPosition.y > FollowLatestDistance;
+
+        void OnScrollChanged(Vector2 position)
         {
-            var count = messages != null ? messages.Count : 0;
+            if (_jumpToLatest.gameObject.activeSelf != ReadingHistory) UpdateJumpButton();
+        }
+
+        void UpdateJumpButton()
+        {
+            var show = ReadingHistory;
+            if (!show) _newMessageCount = 0;
+            _jumpToLatest.gameObject.SetActive(show);
+            if (!show) return;
+
+            _status.text = _newMessageCount > 0 ? $"↓ {_newMessageCount} 条新消息" : "↓";
+            _status.fontSize = _newMessageCount > 0 ? 12 : 18;
+            var width = _newMessageCount > 0 ? _status.preferredWidth + 20f : ToolbarButtonSize;
+            PinBottomRight(_jumpToLatest.rectTransform, new Vector2(-WindowInset, WindowInset),
+                new Vector2(width, ToolbarButtonSize));
+        }
+
+        void JumpToLatest()
+        {
+            PositionHistory(null);
+            KeepInputFocused();
+        }
+
+        void RefreshComposer()
+        {
+            if (_mode == ChatMode.Compact)
+            {
+                Refresh();
+                return;
+            }
+
+            // Check before a paste preview or a reply bar changes the viewport height.
+            var offset = ReadingHistory ? _content.anchoredPosition.y : (float?)null;
+            ApplyComposerLayout();
+            PositionHistory(offset);
+        }
+
+        void PositionHistory(float? offset)
+        {
+            if (!offset.HasValue) _scroll.StopMovement();
+            var bottom = HistoryBottom;
+            _content.anchoredPosition = new Vector2(0f, Mathf.Clamp(offset ?? bottom, 0f, bottom));
+            UpdateJumpButton();
+        }
+
+        static float BubbleTop(ChatRow row) => -row.Rt.anchoredPosition.y - row.BubbleRt.anchoredPosition.y;
+
+        OverlayChatMessage FindReadingAnchor(ref float offset)
+        {
+            // Anchor to a bubble: trimming the oldest row can move the time separator.
+            for (var i = 0; i < _visibleMessages.Count; i++)
+            {
+                var top = BubbleTop(_rows[i]);
+                if (top + _rows[i].BubbleRt.rect.height <= offset) continue;
+                offset -= top;
+                return _visibleMessages[i];
+            }
+            return null;
+        }
+
+        void RebuildMessages(IReadOnlyList<OverlayChatMessage> messages, bool keepPosition = false, bool added = false)
+        {
+            var count = messages.Count;
+            var offset = _content.anchoredPosition.y;
+            OverlayChatMessage anchor = null;
+            var firstRow = 0;
             if (_mode == ChatMode.History)
             {
-                _visibleMessages.Clear();
-                for (var i = 0; i < count; i++)
+                // Appending text leaves all previous rows intact. Images can evict older thumbnails.
+                if (added && count == _visibleMessages.Count + 1 &&
+                    string.IsNullOrEmpty(messages[count - 1].image) && !messages[count - 1].imageGone)
                 {
-                    if (messages[i] != null)
-                    {
-                        _visibleMessages.Add(messages[i]);
-                    }
+                    firstRow = _visibleMessages.Count;
+                    _visibleMessages.Add(messages[count - 1]);
+                }
+                else
+                {
+                    if (keepPosition) anchor = FindReadingAnchor(ref offset);
+                    _visibleMessages.Clear();
+                    _visibleMessages.AddRange(messages);
                 }
             }
             else
@@ -1400,7 +1470,7 @@ namespace CrazyChat.Overlay
 
             // Disable ScrollRect before measure/fit so a prior bottom-pin cannot
             // keep short content stuck at the bottom of a tall body.
-            if (_scroll != null)
+            if (_mode == ChatMode.Compact && _scroll != null)
             {
                 _scroll.enabled = false;
                 _scroll.vertical = false;
@@ -1411,8 +1481,8 @@ namespace CrazyChat.Overlay
                 _rows[i].Root.SetActive(false);
             }
 
-            var y = 10f;
-            for (var i = 0; i < visible; i++)
+            var y = firstRow == 0 ? 10f : _content.sizeDelta.y - 2f;
+            for (var i = firstRow; i < visible; i++)
             {
                 var row = _rows[i];
                 row.Root.SetActive(true);
@@ -1423,12 +1493,22 @@ namespace CrazyChat.Overlay
             }
 
             var contentHeight = Mathf.Max(8f, y + 2f);
-            if (_content != null)
+            _content.sizeDelta = new Vector2(0f, contentHeight);
+            if (_mode == ChatMode.History)
             {
-                _content.sizeDelta = new Vector2(0f, contentHeight);
-                _content.anchoredPosition = Vector2.zero;
+                _scroll.enabled = true;
+                _scroll.vertical = true;
+                if (anchor != null)
+                {
+                    var index = _visibleMessages.IndexOf(anchor);
+                    offset = index < 0 ? 0f : BubbleTop(_rows[index]) + offset;
+                }
+                PositionHistory(keepPosition ? offset : (float?)null);
+                return;
             }
 
+            UpdateJumpButton();
+            _content.anchoredPosition = Vector2.zero;
             FitCompactHeight(contentHeight);
             Canvas.ForceUpdateCanvases();
             ApplyCompactScroll(contentHeight);
@@ -1480,14 +1560,6 @@ namespace CrazyChat.Overlay
         {
             if (_scroll == null || _content == null)
             {
-                return;
-            }
-
-            if (_mode != ChatMode.Compact)
-            {
-                _scroll.enabled = true;
-                _scroll.vertical = true;
-                _scroll.verticalNormalizedPosition = 0f;
                 return;
             }
 
@@ -1717,8 +1789,7 @@ namespace CrazyChat.Overlay
             }
 
             _replyTarget = ReferenceEquals(_replyTarget, msg) ? null : msg;
-            ApplyComposerLayout();
-            Refresh();
+            RefreshComposer();
             KeepInputFocused();
         }
 

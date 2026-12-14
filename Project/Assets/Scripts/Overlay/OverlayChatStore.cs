@@ -46,7 +46,18 @@ namespace CrazyChat.Overlay
         readonly Dictionary<ulong, List<OverlayChatMessage>> _threads = new Dictionary<ulong, List<OverlayChatMessage>>();
         readonly Dictionary<ulong, int> _unread = new Dictionary<ulong, int>();
 
-        public event Action Changed;
+        public enum Change { Received, Sent, Read, History }
+
+        // Friend 0 denotes a full reload after a locked file becomes readable.
+        public event Action<ulong, Change> Changed;
+        ulong _openFriend;
+        readonly HashSet<ulong> _trimmedThreads = new HashSet<ulong>();
+
+        internal void SetOpenFriend(ulong friendId)
+        {
+            _openFriend = friendId;
+            if (friendId != 0) MarkRead(friendId);
+        }
 
         public void SetMaxPerFriend(int max)
         {
@@ -83,7 +94,7 @@ namespace CrazyChat.Overlay
         // 图片总量超限时，从最旧的图片开始删文件；消息保留，标记 imageGone。
         void EnforceImageBudget()
         {
-            var entries = new List<KeyValuePair<OverlayChatMessage, long>>();
+            var entries = new List<(ulong friend, OverlayChatMessage message, long size)>();
             var total = 0L;
             foreach (var pair in _threads)
             {
@@ -100,7 +111,7 @@ namespace CrazyChat.Overlay
                     // Absence here does not mean the owner deleted it.
                     if (size <= 0) continue;
 
-                    entries.Add(new KeyValuePair<OverlayChatMessage, long>(message, size));
+                    entries.Add((pair.Key, message, size));
                     total += size;
                 }
             }
@@ -111,14 +122,15 @@ namespace CrazyChat.Overlay
             }
 
             // OrderBy 稳定：同一秒内保持枚举（插入）顺序。
-            var ordered = entries.OrderBy(e => e.Key.time).ToList();
+            var ordered = entries.OrderBy(e => e.message.time).ToList();
             for (var i = 0; i < ordered.Count && total > _maxImageBytes; i++)
             {
-                var message = ordered[i].Key;
+                var message = ordered[i].message;
+                _trimmedThreads.Add(ordered[i].friend);
                 Discard(message);
                 message.image = string.Empty;
                 message.imageGone = true;
-                total -= ordered[i].Value;
+                total -= ordered[i].size;
             }
         }
 
@@ -171,7 +183,7 @@ namespace CrazyChat.Overlay
                 if (hasNewMessages) EnforceImageBudget();
                 Save();
             }
-            if (recovering) Changed?.Invoke();
+            if (recovering) Changed?.Invoke(0, Change.History);
         }
 
         static bool ValidChat(ChatFile data, string json)
@@ -352,11 +364,12 @@ namespace CrazyChat.Overlay
                 list.RemoveAt(0);
             }
 
-            if (!mine)
+            if (!mine && friendId != _openFriend)
             {
                 _unread[friendId] = GetUnread(friendId) + 1;
             }
 
+            _trimmedThreads.Clear();
             TrimStored();
             ClampUnread(friendId);
             if (image.Length > 0)
@@ -365,7 +378,9 @@ namespace CrazyChat.Overlay
             }
 
             Save();
-            Changed?.Invoke();
+            Changed?.Invoke(friendId, mine ? Change.Sent : Change.Received);
+            foreach (var trimmed in _trimmedThreads)
+                if (trimmed != friendId) Changed?.Invoke(trimmed, Change.History);
         }
 
         public void MarkRead(ulong friendId)
@@ -378,7 +393,7 @@ namespace CrazyChat.Overlay
 
             _unread[friendId] = 0;
             Save();
-            Changed?.Invoke();
+            Changed?.Invoke(friendId, Change.Read);
         }
 
         bool TrimStored()
@@ -395,6 +410,7 @@ namespace CrazyChat.Overlay
 
                 while (list.Count > perFriend)
                 {
+                    _trimmedThreads.Add(names[i]);
                     Discard(list[0]);
                     list.RemoveAt(0);
                     changed = true;
@@ -463,6 +479,7 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
+            _trimmedThreads.Add(oldestId);
             Discard(list[0]);
             list.RemoveAt(0);
             if (list.Count == 0)

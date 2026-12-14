@@ -662,10 +662,19 @@ namespace CrazyChat.Overlay
             _bag?.SetSelected(selected);
         }
 
-        void RefreshChatPreviews()
+        void RefreshChatPreviews(ulong friendId, OverlayChatStore.Change change)
         {
             if (_chatStore == null)
             {
+                return;
+            }
+
+            if (friendId != 0)
+            {
+                if (_chips.TryGetValue(friendId, out var chip) && chip != null)
+                    RefreshChatPreview(friendId, chip);
+                else if (IsPresent(friendId))
+                    RefreshBag();
                 return;
             }
 
@@ -676,12 +685,15 @@ namespace CrazyChat.Overlay
                     continue;
                 }
 
-                pair.Value.SetChatPreview(
-                    _chatStore.GetUnreadPeerMessages(pair.Key),
-                    _chatStore.GetUnread(pair.Key));
+                RefreshChatPreview(pair.Key, pair.Value);
             }
 
             RefreshBag();
+        }
+
+        void RefreshChatPreview(ulong id, FriendAvatarChip chip)
+        {
+            chip.SetChatPreview(_chatStore.GetUnreadPeerMessages(id), _chatStore.GetUnread(id));
         }
 
         void RefreshBag()
@@ -1035,7 +1047,7 @@ namespace CrazyChat.Overlay
                 }
             }
 
-            RefreshChatPreviews();
+            RefreshChatPreviews(0, OverlayChatStore.Change.History);
             RefreshChatSelection();
             _interactUi?.Sync();
             _fishing?.OnPlayingFriendsChanged();

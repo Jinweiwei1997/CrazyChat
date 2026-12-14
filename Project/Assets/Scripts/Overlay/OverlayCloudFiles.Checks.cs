@@ -76,6 +76,21 @@ namespace CrazyChat.Overlay
                 Check(OverlayChatImageFiles.Load(a) != null && OverlayChatImageFiles.Load(b) == null,
                     "delete only images no longer referenced");
 
+                chat.SetOpenFriend(7);
+                var notifications = 0;
+                chat.Changed += (id, change) =>
+                {
+                    if (id == 7) notifications++;
+                };
+                chat.Add(7, "当前聊天", false, 7);
+                chat.Add(8, "其他聊天", false, 8);
+                reopened.Load();
+                Check(notifications == 1 && reopened.GetUnread(7) == 0 && reopened.GetUnread(8) == 1,
+                    "active chat is saved as read in one notification");
+                chat.SetOpenFriend(0);
+                chat.Add(7, "关窗后", false, 7);
+                Check(chat.GetUnread(7) == 1, "closed chat counts new messages");
+
                 var stats = new OverlayTapStats();
                 stats.Load();
                 stats.Add(42);
