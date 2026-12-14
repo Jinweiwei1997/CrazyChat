@@ -56,7 +56,7 @@ namespace CrazyChat.Overlay
         {
 #if !DISABLESTEAMWORKS
             EnsureSteam();
-            if (!SteamManager.Initialized)
+            if (!OverlayCloudFiles.IsCurrentAccount)
             {
                 return;
             }
@@ -78,13 +78,8 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
-            var localId = 0UL;
-#if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized)
-            {
-                localId = SteamUser.GetSteamID().m_SteamID;
-            }
-#endif
+            var localId = OverlayCloudFiles.AccountId;
+            if (localId != 0 && !OverlayCloudFiles.IsCurrentAccount) return false;
             replyTo = SingleLine(replyTo);
             replyText = Clip(SingleLine(replyText), 36);
             var id = NextId(localId);
@@ -102,7 +97,7 @@ namespace CrazyChat.Overlay
             Store.Add(friendId, text, true, localId, id, replyTo, replyText);
 
 #if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized && !PlayingFriendsService.IsTestFriend(friendId))
+            if (localId != 0 && !PlayingFriendsService.IsTestFriend(friendId))
             {
                 SendP2P(friendId, body);
             }
@@ -128,13 +123,12 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
-            var localId = 0UL;
-#if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized)
+            var localId = OverlayCloudFiles.AccountId;
+            if (localId != 0 && !OverlayCloudFiles.IsCurrentAccount)
             {
-                localId = SteamUser.GetSteamID().m_SteamID;
+                error = "Steam 账号已变更，请重新启动";
+                return false;
             }
-#endif
             replyTo = SingleLine(replyTo);
             replyText = Clip(SingleLine(replyText), 36);
             var id = NextId(localId);
@@ -155,7 +149,7 @@ namespace CrazyChat.Overlay
             Store.Add(friendId, text, true, localId, id, replyTo, replyText, fileName);
 
 #if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized && !PlayingFriendsService.IsTestFriend(friendId))
+            if (localId != 0 && !PlayingFriendsService.IsTestFriend(friendId))
             {
                 SendP2P(friendId, Prepend(ImagePrefix, body));
             }
@@ -238,7 +232,7 @@ namespace CrazyChat.Overlay
 #if !DISABLESTEAMWORKS
         void EnsureSteam()
         {
-            if (_sessionCallback != null || !SteamManager.Initialized)
+            if (_sessionCallback != null || !OverlayCloudFiles.IsCurrentAccount)
             {
                 return;
             }
@@ -249,6 +243,7 @@ namespace CrazyChat.Overlay
 
         void OnSessionRequest(SteamNetworkingMessagesSessionRequest_t ev)
         {
+            if (!OverlayCloudFiles.IsCurrentAccount) return;
             var identity = ev.m_identityRemote;
             if (SteamFriends.GetFriendRelationship(new CSteamID(identity.GetSteamID64())) ==
                 EFriendRelationship.k_EFriendRelationshipFriend)

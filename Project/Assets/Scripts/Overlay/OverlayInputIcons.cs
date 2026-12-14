@@ -67,19 +67,10 @@ namespace CrazyChat.Overlay
         static readonly Dictionary<string, Sprite> Cache = new Dictionary<string, Sprite>();
         static readonly int[] RandomKeys = BuildRandomKeys();
 
-        public static int RandomVirtualKey(int exceptVk)
+        public static Sprite GetRandom()
         {
-            var exceptName = NameFor(exceptVk);
-            for (var attempt = 0; attempt < 8; attempt++)
-            {
-                var candidate = RandomKeys[Random.Range(0, RandomKeys.Length)];
-                if (NameFor(candidate) != exceptName)
-                {
-                    return candidate;
-                }
-            }
-
-            return exceptVk == 0x41 ? 0x42 : 0x41;
+            var icon = Get(RandomKeys[Random.Range(0, RandomKeys.Length)]);
+            return icon != null ? icon : Get(0x41);
         }
 
         public static Sprite Get(int vk)

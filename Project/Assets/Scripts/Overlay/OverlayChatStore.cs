@@ -66,12 +66,17 @@ namespace CrazyChat.Overlay
             _maxImageBytes = Math.Max(1L, max);
         }
 
-        // 图片文件随消息生命周期：消息被裁掉时一并删除。
-        static void Discard(OverlayChatMessage message)
+        // Keep the previous history's images intact until the replacement JSON is on disk.
+        readonly HashSet<string> _discardAfterSave = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<ulong> _readWhileLocked;
+
+        internal bool SavePending => PersistToDisk && OverlayCloudFiles.HasLocalRetry(FileName);
+
+        void Discard(OverlayChatMessage message)
         {
             if (message != null && !string.IsNullOrEmpty(message.image))
             {
-                OverlayChatImageFiles.Delete(message.image);
+                _discardAfterSave.Add(message.image);
             }
         }
 
@@ -91,12 +96,9 @@ namespace CrazyChat.Overlay
                     }
 
                     var size = OverlayChatImageFiles.FileSize(message.image);
-                    if (size <= 0)
-                    {
-                        message.image = string.Empty;
-                        message.imageGone = true;
-                        continue;
-                    }
+                    // Cloud history may reference a different device's local image.
+                    // Absence here does not mean the owner deleted it.
+                    if (size <= 0) continue;
 
                     entries.Add(new KeyValuePair<OverlayChatMessage, long>(message, size));
                     total += size;
@@ -124,55 +126,83 @@ namespace CrazyChat.Overlay
         {
             _threads.Clear();
             _unread.Clear();
+            _discardAfterSave.Clear();
             if (!PersistToDisk)
             {
                 return;
             }
 
-            var json = ReadLocal();
-            if (string.IsNullOrEmpty(json))
+            LoadHistory();
+        }
+
+        void LoadHistory()
+        {
+            var data = OverlayCloudFiles.ReadJson<ChatFile>(FileName, ValidChat);
+            if (data == null && OverlayCloudFiles.RetryReadIfLocked(FileName, LoadHistory))
             {
+                _readWhileLocked ??= new HashSet<ulong>();
                 return;
             }
 
-            try
+            // Until the first successful read, the in-memory threads contain only this session's messages.
+            var recovering = _readWhileLocked != null;
+            var hasNewMessages = _threads.Count != 0;
+            var readChanged = false;
+            if (data != null)
             {
-                var data = JsonUtility.FromJson<ChatFile>(json);
-                if (data?.threads == null)
+                foreach (var thread in data.threads)
                 {
-                    return;
-                }
-
-                for (var i = 0; i < data.threads.Count; i++)
-                {
-                    var thread = data.threads[i];
-                    if (!ulong.TryParse(thread.id, out var id) || thread.messages == null)
-                    {
-                        continue;
-                    }
-
+                    var id = ulong.Parse(thread.id);
+                    if (OverlayCloudFiles.ImportLegacy)
+                        foreach (var message in thread.messages)
+                            OverlayChatImageFiles.ImportLegacy(id, message);
+                    if (_threads.TryGetValue(id, out var added)) thread.messages.AddRange(added);
                     _threads[id] = thread.messages;
-                    _unread[id] = Mathf.Max(0, thread.unread);
+                    if (_readWhileLocked?.Contains(id) == true)
+                        readChanged |= thread.unread > 0;
+                    else
+                        _unread[id] = Mathf.Max(0, thread.unread) + GetUnread(id);
                 }
+            }
 
-                if (TrimStored())
+            _readWhileLocked = null;
+            if (TrimStored() || hasNewMessages || readChanged)
+            {
+                if (hasNewMessages) EnforceImageBudget();
+                Save();
+            }
+            if (recovering) Changed?.Invoke();
+        }
+
+        static bool ValidChat(ChatFile data, string json)
+        {
+            if (data.threads == null) return false;
+            var ids = new HashSet<ulong>();
+            foreach (var thread in data.threads)
+            {
+                if (thread == null || !ulong.TryParse(thread.id, out var id) || id == 0 ||
+                    !ids.Add(id) || thread.messages == null) return false;
+                foreach (var message in thread.messages)
                 {
-                    Save();
+                    if (message == null) return false;
+                    // A shared legacy file can already contain another account's outgoing history.
+                    if (message.mine && OverlayCloudFiles.AccountId != 0 &&
+                        ulong.TryParse(message.from, out var sender) && sender != 0 &&
+                        sender != OverlayCloudFiles.AccountId) return false;
                 }
             }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 读取聊天记录失败: " + e.Message);
-            }
+            return true;
         }
 
         public void Save()
         {
             if (!PersistToDisk)
             {
+                DiscardSavedImages();
                 return;
             }
 
+            if (_readWhileLocked != null) return;
             var data = new ChatFile { threads = new List<ThreadFile>() };
             foreach (var pair in _threads)
             {
@@ -184,7 +214,17 @@ namespace CrazyChat.Overlay
                 });
             }
 
-            WriteLocal(JsonUtility.ToJson(data));
+            OverlayCloudFiles.WriteText(FileName, JsonUtility.ToJson(data), saved: DiscardSavedImages);
+        }
+
+        void DiscardSavedImages()
+        {
+            if (_discardAfterSave.Count == 0) return;
+            foreach (var messages in _threads.Values)
+                foreach (var message in messages)
+                    _discardAfterSave.Remove(message.image);
+            foreach (var name in _discardAfterSave) OverlayChatImageFiles.Delete(name);
+            _discardAfterSave.Clear();
         }
 
         public OverlayChatMessage GetLatest(ulong friendId)
@@ -330,6 +370,7 @@ namespace CrazyChat.Overlay
 
         public void MarkRead(ulong friendId)
         {
+            _readWhileLocked?.Add(friendId);
             if (GetUnread(friendId) == 0)
             {
                 return;
@@ -338,30 +379,6 @@ namespace CrazyChat.Overlay
             _unread[friendId] = 0;
             Save();
             Changed?.Invoke();
-        }
-
-        static string ReadLocal()
-        {
-            try
-            {
-                return OverlayCloudFiles.ReadText(FileName);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static void WriteLocal(string json)
-        {
-            try
-            {
-                OverlayCloudFiles.WriteText(FileName, json);
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 写入聊天记录失败: " + e.Message);
-            }
         }
 
         bool TrimStored()
@@ -482,7 +499,7 @@ namespace CrazyChat.Overlay
         [Serializable]
         class ChatFile
         {
-            public List<ThreadFile> threads = new List<ThreadFile>();
+            public List<ThreadFile> threads;
         }
 
         [Serializable]
@@ -490,7 +507,7 @@ namespace CrazyChat.Overlay
         {
             public string id;
             public int unread;
-            public List<OverlayChatMessage> messages = new List<OverlayChatMessage>();
+            public List<OverlayChatMessage> messages;
         }
     }
 }

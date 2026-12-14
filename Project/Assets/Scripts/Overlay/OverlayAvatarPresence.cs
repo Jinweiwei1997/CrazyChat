@@ -71,10 +71,7 @@ namespace CrazyChat.Overlay
             }
         }
 
-        public bool LocalEnabled =>
-            _settings != null &&
-            OverlayAvatarRules.IsEnabled(_settings.AvatarVersion, OverlayAvatarCodec.LocalPathA,
-                OverlayAvatarCodec.LocalPathB);
+        public bool LocalEnabled => _settings != null && _settings.AvatarEnabled;
 
         public void ReloadLocalSprites()
         {

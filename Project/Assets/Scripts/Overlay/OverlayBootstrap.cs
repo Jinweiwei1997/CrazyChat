@@ -94,6 +94,7 @@ namespace CrazyChat.Overlay
             Debug.Log("[BOOT] EnsureSteamManager begin");
             EnsureSteamManager();
             _steamSessionOpen = SteamManager.Initialized;
+            OverlayCloudFiles.BeginSession();
             Debug.Log("[BOOT] EnsureSteamManager done steam=" + _steamSessionOpen);
 
             Debug.Log("[BOOT] SessionGuard begin");
@@ -174,6 +175,7 @@ namespace CrazyChat.Overlay
             // Keep SteamAPI.Shutdown exclusively in SteamManager.OnDestroy.
             if (_instance != null && _instance.gameObject.activeSelf)
                 _instance.gameObject.SetActive(false);
+            OverlayCloudFiles.EndSession();
             if (!_steamSessionOpen)
             {
                 return;

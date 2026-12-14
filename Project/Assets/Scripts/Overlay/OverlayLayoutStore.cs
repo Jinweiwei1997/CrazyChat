@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text;
 using UnityEngine;
 
 namespace CrazyChat.Overlay
 {
     /// <summary>
-    /// 记录每个好友头像的位置：本地文件。云存档等有正式 AppID 再开。
+    /// 记录每个好友头像的位置，仅在当前账号的本机目录保存。
     /// 坐标用 0~1，换分辨率或换电脑也能对上。
     /// </summary>
     public sealed class OverlayLayoutStore
@@ -16,39 +14,27 @@ namespace CrazyChat.Overlay
 
         readonly Dictionary<ulong, Vector2> _normalized = new Dictionary<ulong, Vector2>();
 
-        public static string LocalPath => Path.Combine(Application.persistentDataPath, FileName);
+        public static string LocalPath => OverlayCloudFiles.LocalPath(FileName);
 
         public void Load()
         {
             _normalized.Clear();
-            var json = ReadLocal();
+            var data = OverlayCloudFiles.ReadJson<LayoutFile>(FileName, ValidLayout, cloud: false);
+            if (data == null) return;
+            foreach (var entry in data.friends)
+                _normalized[ulong.Parse(entry.id)] = new Vector2(entry.x, entry.y);
+        }
 
-            if (string.IsNullOrEmpty(json))
+        static bool ValidLayout(LayoutFile data, string json)
+        {
+            if (data.friends == null || data.version > 1) return false;
+            foreach (var entry in data.friends)
             {
-                return;
+                if (entry == null || !ulong.TryParse(entry.id, out var id) || id == 0 ||
+                    float.IsNaN(entry.x) || float.IsInfinity(entry.x) ||
+                    float.IsNaN(entry.y) || float.IsInfinity(entry.y)) return false;
             }
-
-            try
-            {
-                var data = JsonUtility.FromJson<LayoutFile>(json);
-                if (data?.friends == null)
-                {
-                    return;
-                }
-
-                for (var i = 0; i < data.friends.Count; i++)
-                {
-                    var entry = data.friends[i];
-                    if (ulong.TryParse(entry.id, out var id))
-                    {
-                        _normalized[id] = new Vector2(entry.x, entry.y);
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 读取头像位置存档失败: " + e.Message);
-            }
+            return true;
         }
 
         public bool Has(ulong steamId)
@@ -99,7 +85,7 @@ namespace CrazyChat.Overlay
             }
 
             var json = JsonUtility.ToJson(data, true);
-            WriteLocal(json);
+            OverlayCloudFiles.WriteText(FileName, json, cloud: false);
         }
 
         public static Vector2 LocalDefaultPixel(float size = 128f)
@@ -115,38 +101,11 @@ namespace CrazyChat.Overlay
             return new Vector2(x, y);
         }
 
-        static string ReadLocal()
-        {
-            try
-            {
-                var path = LocalPath;
-                return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 读取本地存档失败: " + e.Message);
-                return null;
-            }
-        }
-
-        static void WriteLocal(string json)
-        {
-            try
-            {
-                Directory.CreateDirectory(Application.persistentDataPath);
-                File.WriteAllText(LocalPath, json, Encoding.UTF8);
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 写入本地存档失败: " + e.Message);
-            }
-        }
-
         [Serializable]
         class LayoutFile
         {
             public int version = 1;
-            public List<LayoutEntry> friends = new List<LayoutEntry>();
+            public List<LayoutEntry> friends;
         }
 
         [Serializable]

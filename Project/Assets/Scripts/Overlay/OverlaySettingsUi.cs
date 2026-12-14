@@ -269,33 +269,33 @@ namespace CrazyChat.Overlay
             BindClick(FindNode(_cardRt, "Pages/GamePage/ScaleRow/Minus"), () =>
             {
                 _view.Settings.AddScale(-0.1f);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindClick(FindNode(_cardRt, "Pages/GamePage/ScaleRow/Plus"), () =>
             {
                 _view.Settings.AddScale(0.1f);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindFireworkScaleButtons();
             BindClick(FindNode(_cardRt, "Pages/GamePage/TestModeRow/Toggle"), () =>
             {
                 _view.Settings.SetTestMode(!_view.Settings.TestMode);
-                _view.ApplyUserSettings();
+                _view.ApplySettings();
                 RefreshLabels();
             });
             BindShowCheckinToggle();
             BindClick(FindNode(_cardRt, "Pages/GamePage/FlipHorizontalRow/Toggle"), () =>
             {
                 _view.Settings.SetFlipHorizontal(!_view.Settings.FlipHorizontal);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindClick(FindNode(_cardRt, "Pages/GamePage/InputIconsRow/Toggle"), () =>
             {
                 _view.Settings.SetShowInputIcons(!_view.Settings.ShowInputIcons);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindAppearanceControls();
@@ -308,13 +308,13 @@ namespace CrazyChat.Overlay
             BindClick(FindNode(_cardRt, "Pages/SystemPage/AlwaysOnTopRow/Toggle"), () =>
             {
                 _view.Settings.SetAlwaysOnTop(!_view.Settings.AlwaysOnTop);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindClick(FindNode(_cardRt, "Pages/SystemPage/AutoStartRow/Toggle"), () =>
             {
                 _view.Settings.SetAutoStart(!_view.Settings.AutoStart);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindDisplayDropdown();
@@ -346,7 +346,7 @@ namespace CrazyChat.Overlay
 
                 var count = TransparentOverlayWindow.GetAvailableDisplayCount();
                 _view.Settings.SetTargetDisplayIndex(Mathf.Clamp(index, 0, Mathf.Max(0, count - 1)));
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshDisplayOptions();
             });
             RefreshDisplayOptions();
@@ -664,7 +664,7 @@ namespace CrazyChat.Overlay
             BindClick(toggle, () =>
             {
                 _view.Settings.SetShowCheckin(!_view.Settings.ShowCheckin);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
         }
@@ -701,13 +701,13 @@ namespace CrazyChat.Overlay
             BindClick(FindNode(_cardRt, "Pages/GamePage/FireworkScaleRow/Minus"), () =>
             {
                 _view.Settings.AddFireworkScale(-0.1f);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
             BindClick(FindNode(_cardRt, "Pages/GamePage/FireworkScaleRow/Plus"), () =>
             {
                 _view.Settings.AddFireworkScale(0.1f);
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 RefreshLabels();
             });
         }
@@ -873,7 +873,7 @@ namespace CrazyChat.Overlay
                         return;
                     }
                     _view.Settings.SetThemeHue(value);
-                    _view.ApplyUserSettings();
+                    _view.CommitUserSettings();
                     RefreshLabels();
                 });
             }
@@ -887,7 +887,7 @@ namespace CrazyChat.Overlay
                         return;
                     }
                     _view.Settings.SetThemeIntensity(value);
-                    _view.ApplyUserSettings();
+                    _view.CommitUserSettings();
                     RefreshLabels();
                 });
             }
@@ -901,7 +901,7 @@ namespace CrazyChat.Overlay
             }
 
             _view.Settings.SetSettingsTheme(theme);
-            _view.ApplyUserSettings();
+            _view.CommitUserSettings();
             RefreshLabels();
         }
 
@@ -1111,7 +1111,7 @@ namespace CrazyChat.Overlay
                 }
 
                 _view.Settings.ClearAvatarPresence();
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 _view.NotifyAvatarPresenceChanged();
                 RefreshAvatarSlots();
                 RefreshLabels();
@@ -1338,7 +1338,7 @@ namespace CrazyChat.Overlay
                     return;
                 }
 
-                _view.ApplyUserSettings();
+                _view.CommitUserSettings();
                 _view.NotifyAvatarPresenceChanged();
                 RefreshAvatarSlots();
                 RefreshLabels();
@@ -1373,7 +1373,7 @@ namespace CrazyChat.Overlay
             var success = put ? _view.Settings.TryPutAvatarPreset(index) : _view.Settings.TryTakeAvatarPreset(index);
             if (success && !put)
             {
-                _view.ApplyUserSettings();
+                _view.ApplySettings();
                 _view.NotifyAvatarPresenceChanged();
             }
             RefreshAvatarSlots();

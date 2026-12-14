@@ -14,12 +14,12 @@ namespace CrazyChat.Overlay
         public const string FileA = "avatar_presence_a.png";
         public const string FileB = "avatar_presence_b.png";
 
-        public static string LocalPathA => Path.Combine(Application.persistentDataPath, FileA);
-        public static string LocalPathB => Path.Combine(Application.persistentDataPath, FileB);
+        public static string LocalPathA => OverlayCloudFiles.LocalPath(FileA);
+        public static string LocalPathB => OverlayCloudFiles.LocalPath(FileB);
 
         public static string CachePath(ulong steamId, bool isA)
         {
-            var dir = Path.Combine(Application.persistentDataPath, "avatar_cache");
+            var dir = OverlayCloudFiles.LocalPath("avatar_cache");
             Directory.CreateDirectory(dir);
             return Path.Combine(dir, steamId + (isA ? "_a.png" : "_b.png"));
         }
@@ -77,6 +77,23 @@ namespace CrazyChat.Overlay
             return null;
         }
 
+        internal static bool IsValidPng(byte[] bytes)
+        {
+            // Check IHDR dimensions before allocating a decoder texture.
+            if (bytes == null || bytes.Length < 33 || bytes.Length > MaxBytes ||
+                bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 ||
+                bytes[4] != 13 || bytes[5] != 10 || bytes[6] != 26 || bytes[7] != 10 ||
+                bytes[12] != 'I' || bytes[13] != 'H' || bytes[14] != 'D' || bytes[15] != 'R') return false;
+            for (var i = 16; i <= 20; i += 4)
+            {
+                var edge = (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
+                if (edge < 1 || edge > MaxEdge) return false;
+            }
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try { return texture.LoadImage(bytes, true); }
+            finally { UnityEngine.Object.Destroy(texture); }
+        }
+
         public static Sprite LoadSprite(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -84,8 +101,9 @@ namespace CrazyChat.Overlay
                 return null;
             }
 
-            var bytes = File.ReadAllBytes(path);
-            return LoadSprite(bytes);
+            try { return LoadSprite(File.ReadAllBytes(path)); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         public static Sprite LoadSprite(byte[] bytes)
@@ -115,8 +133,7 @@ namespace CrazyChat.Overlay
 
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path) ?? Application.persistentDataPath);
-                File.WriteAllBytes(path, png);
+                OverlayCloudFiles.WriteAtomic(path, png, backup: IsPresenceFile(path));
                 if (IsPresenceFile(path))
                 {
                     OverlayCloudFiles.Push(Path.GetFileName(path), png);
@@ -142,19 +159,19 @@ namespace CrazyChat.Overlay
 
                 if (IsPresenceFile(path))
                 {
-                    OverlayCloudFiles.Delete(Path.GetFileName(path));
+                    OverlayCloudFiles.Push(Path.GetFileName(path), null);
                 }
             }
-            catch (Exception)
+            catch (Exception e)
             {
+                Debug.LogWarning("[Overlay] 删除形象图失败 " + e.Message);
             }
         }
 
         static bool IsPresenceFile(string path)
         {
-            var name = Path.GetFileName(path);
-            return string.Equals(name, FileA, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, FileB, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(path, LocalPathA, StringComparison.Ordinal)
+                || string.Equals(path, LocalPathB, StringComparison.Ordinal);
         }
 
         static Texture2D Resize(Texture2D source, int w, int h)

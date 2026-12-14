@@ -47,7 +47,7 @@ namespace CrazyChat.Overlay.Interact
         {
 #if !DISABLESTEAMWORKS
             EnsureSteam();
-            if (!SteamManager.Initialized)
+            if (!OverlayCloudFiles.IsCurrentAccount)
             {
                 return;
             }
@@ -64,7 +64,7 @@ namespace CrazyChat.Overlay.Interact
             }
 
 #if !DISABLESTEAMWORKS
-            if (!SteamManager.Initialized)
+            if (!OverlayCloudFiles.IsCurrentAccount)
             {
                 return;
             }
@@ -93,7 +93,7 @@ namespace CrazyChat.Overlay.Interact
 #if !DISABLESTEAMWORKS
         void EnsureSteam()
         {
-            if (_sessionCallback != null || !SteamManager.Initialized)
+            if (_sessionCallback != null || !OverlayCloudFiles.IsCurrentAccount)
             {
                 return;
             }
@@ -104,6 +104,7 @@ namespace CrazyChat.Overlay.Interact
 
         void OnSessionRequest(SteamNetworkingMessagesSessionRequest_t ev)
         {
+            if (!OverlayCloudFiles.IsCurrentAccount) return;
             var identity = ev.m_identityRemote;
             if (SteamFriends.GetFriendRelationship(new CSteamID(identity.GetSteamID64())) ==
                 EFriendRelationship.k_EFriendRelationshipFriend)

@@ -13,25 +13,9 @@ namespace CrazyChat.Overlay
 
         public void Load()
         {
-            var json = ReadLocal();
-
-            if (string.IsNullOrEmpty(json))
-            {
-                return;
-            }
-
-            try
-            {
-                var data = JsonUtility.FromJson<StatsFile>(json);
-                if (data != null && long.TryParse(data.taps, out var taps) && taps > 0)
-                {
-                    Count = taps;
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 读取点击计数失败: " + e.Message);
-            }
+            var data = OverlayCloudFiles.ReadJson<StatsFile>(FileName,
+                (file, json) => long.TryParse(file.taps, out var count) && count >= 0);
+            if (data != null) Count = long.Parse(data.taps);
         }
 
         public void Add(int amount)
@@ -63,39 +47,14 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            _dirty = false;
             var json = JsonUtility.ToJson(new StatsFile { taps = Count.ToString() });
-            WriteLocal(json);
-        }
-
-        static string ReadLocal()
-        {
-            try
-            {
-                return OverlayCloudFiles.ReadText(FileName);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static void WriteLocal(string json)
-        {
-            try
-            {
-                OverlayCloudFiles.WriteText(FileName, json);
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 写入点击计数失败: " + e.Message);
-            }
+            _dirty = !OverlayCloudFiles.WriteText(FileName, json);
         }
 
         [Serializable]
         class StatsFile
         {
-            public string taps = "0";
+            public string taps;
         }
     }
 }

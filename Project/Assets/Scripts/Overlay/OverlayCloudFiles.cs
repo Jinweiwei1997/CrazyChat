@@ -3,8 +3,9 @@
 #endif
 
 using System;
+using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Security.Cryptography;
 using UnityEngine;
 #if !DISABLESTEAMWORKS
 using Steamworks;
@@ -12,173 +13,312 @@ using Steamworks;
 
 namespace CrazyChat.Overlay
 {
-    /// <summary>
-    /// Keeps a local persistent file and the same Steam Cloud name in step.
-    /// Cloud failure leaves the local file alone.
-    /// </summary>
-    public static class OverlayCloudFiles
+    public static partial class OverlayCloudFiles
     {
         const int MaxFileBytes = 8 * 1024 * 1024;
+        const string Missing = "-";
+        const string Unknown = "?";
+        const string LocalOnly = "oversize";
+        enum CloudRead { Failed, Missing, Found }
 
-        public static string ReadText(string fileName)
+        // A session stays bound to its original Steam account, including during retries.
+        static readonly Dictionary<string, string> Baselines = new Dictionary<string, string>();
+        static readonly Dictionary<string, Action> LocalRetries = new Dictionary<string, Action>();
+        static readonly Dictionary<string, string> CloudRetries = new Dictionary<string, string>();
+        static readonly HashSet<string> Oversized = new HashSet<string>();
+        static float _nextRetry;
+        static bool _active;
+
+        internal static void BeginSession()
         {
-            var path = LocalPath(fileName);
-            SyncFromCloud(fileName, path);
+            ulong account = 0;
+#if !UNITY_EDITOR && !DISABLESTEAMWORKS
             try
             {
-                return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        public static void WriteText(string fileName, string json)
-        {
-            var path = LocalPath(fileName);
-            Directory.CreateDirectory(Application.persistentDataPath);
-            File.WriteAllText(path, json ?? string.Empty, Encoding.UTF8);
-            Push(fileName, Encoding.UTF8.GetBytes(json ?? string.Empty));
-        }
-
-        public static void SyncFromCloud(string fileName, string localPath)
-        {
-            if (string.IsNullOrEmpty(fileName) || string.IsNullOrEmpty(localPath))
-            {
-                return;
-            }
-
-            var cloud = TryReadCloud(fileName, out var cloudUnix);
-            var hasLocal = File.Exists(localPath);
-            var localUnix = hasLocal ? UnixTime(File.GetLastWriteTimeUtc(localPath)) : 0L;
-            try
-            {
-                if (cloud != null && (!hasLocal || cloudUnix > localUnix))
+                if (SteamManager.Initialized)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(localPath) ?? Application.persistentDataPath);
-                    File.WriteAllBytes(localPath, cloud);
-                    if (cloudUnix > 0)
+                    var id = SteamUser.GetSteamID();
+                    if (id.IsValid() && id.BIndividualAccount()) account = id.m_SteamID;
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[Overlay] 无法确定 Steam 账号，使用离线目录 " + e.Message); }
+#endif
+            // Old local paths have no owner. Import only on explicit, account-specific opt-in.
+            var import = Array.IndexOf(Environment.GetCommandLineArgs(), "-importLegacyFor=" + account) >= 0;
+            SetRoot(Application.persistentDataPath, Application.isEditor, account, import);
+            OverlayChatImageFiles.Root = null;
+            Baselines.Clear();
+            LocalRetries.Clear();
+            CloudRetries.Clear();
+            Oversized.Clear();
+            _nextRetry = 0f;
+            _active = true;
+        }
+
+        internal static void EndSession()
+        {
+            _nextRetry = 0f;
+            RetryPending();
+            _active = false;
+        }
+
+        static string Fingerprint(byte[] data)
+        {
+            if (data == null) return Missing;
+            using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(data));
+        }
+
+        internal static void LoadAvatar(string name, bool allowLegacy = true)
+        {
+            Load(name, bytes => OverlayAvatarCodec.IsValidPng(bytes) ? bytes : null, true, allowLegacy);
+        }
+
+        static T Load<T>(string name, Func<byte[], T> parse, bool cloud, bool allowLegacy = true) where T : class
+        {
+            var path = LocalPath(name);
+            var local = ReadLocal(path, parse, out var bytes);
+            if (Unreadable.Contains(path)) return null;
+            var sync = cloud && AccountId != 0;
+            byte[] remote = null;
+            var status = sync && !(local != null && bytes.Length > MaxFileBytes)
+                ? ReadCloud(name, out remote) : CloudRead.Missing;
+            var fromCloud = status == CloudRead.Found ? Parse(name, remote, parse) : null;
+            if (status == CloudRead.Found && fromCloud == null) status = CloudRead.Failed;
+
+            try
+            {
+                var pending = sync ? ReadBytes(path + ".pending") : null;
+                if (fromCloud == null && local == null && pending == null && !File.Exists(path) &&
+                    ImportLegacy && allowLegacy)
+                {
+                    var legacy = ReadBytes(Path.Combine(LegacyRoot, name));
+                    if (legacy != null && (local = Parse(name, legacy, parse)) != null)
                     {
-                        File.SetLastWriteTimeUtc(localPath, DateTimeOffset.FromUnixTimeSeconds(cloudUnix).UtcDateTime);
+                        WriteAtomic(path, legacy);
+                        bytes = legacy;
                     }
-
-                    return;
                 }
+                if (!sync) return local;
 
-                if (hasLocal && (cloud == null || localUnix > cloudUnix))
+                var pair = pending != null ? Decode(pending).Split('|') : null;
+                if (local != null && bytes.Length > MaxFileBytes)
                 {
-                    Push(fileName, File.ReadAllBytes(localPath));
+                    // Keep the local history. A smaller save must recheck the original cloud revision.
+                    Baselines[name] = pair?.Length == 2 && pair[1] == LocalOnly ? pair[0] : Unknown;
+                    Oversized.Add(name);
+                    return local;
                 }
+                var hasTarget = local != null || (name.EndsWith(".png", StringComparison.Ordinal) &&
+                    !File.Exists(path) && !Damaged.Contains(path));
+                var target = hasTarget ? Fingerprint(bytes) : null;
+                var retry = pair != null && pair.Length == 2 && pair[1] == target;
+                if (status == CloudRead.Failed)
+                {
+                    // If the remote later matches our validated starting copy exactly,
+                    // offline changes can be uploaded safely. Otherwise keep both copies.
+                    Baselines[name] = retry ? pair[0] : pending == null && local != null ? target : Unknown;
+                    if (retry || local != null) CloudRetries[name] = target;
+                    Debug.LogWarning("[Overlay] 云存档不可用，暂不覆盖 " + name);
+                    return local;
+                }
+
+                var current = Fingerprint(remote);
+                Baselines[name] = current;
+                if (retry && (pair[0] == current || status == CloudRead.Missing))
+                {
+                    CloudRetries[name] = target;
+                    FlushPending(name, bytes, current);
+                    return local;
+                }
+
+                if (fromCloud != null)
+                {
+                    if (local == null || target != current)
+                    {
+                        // A missing marker does not prove sync succeeded. Keep one pre-download
+                        // copy outside the normal .bak rotation, plus any known sync conflicts.
+                        var conflict = local == null ? null : pending == null
+                            ? path + ".before-cloud" : path + ".conflict." + Guid.NewGuid().ToString("N");
+                        WriteAtomic(path, remote, preserveAs: conflict);
+                    }
+                    if (pending != null) ClearPending(name);
+                    return fromCloud;
+                }
+
+                if (local != null) Push(name, bytes);
             }
             catch (Exception e)
             {
-                Debug.LogWarning("[Overlay] 云存档同步失败 " + fileName + ": " + e.Message);
+                // The remote copy was not installed. Do not later overwrite it with a
+                // change made against the old local file.
+                if (sync) Baselines[name] = Unknown;
+                Debug.LogWarning("[Overlay] 保留原存档 " + name + " " + e.Message);
             }
+            return local;
         }
 
-        public static void Push(string fileName, byte[] data)
+        internal static bool WriteText(string name, string text, bool cloud = true, Action saved = null)
         {
-            if (string.IsNullOrEmpty(fileName) || data == null || data.Length == 0 || data.Length > MaxFileBytes)
-            {
-                return;
-            }
+            return WriteLocal(name, System.Text.Encoding.UTF8.GetBytes(text), cloud, saved);
+        }
 
-#if UNITY_EDITOR
-            return;
-#elif !DISABLESTEAMWORKS
+        internal static bool HasLocalRetry(string name) => LocalRetries.ContainsKey(name);
+
+        internal static bool RetryReadIfLocked(string name, Action retry)
+        {
+            if (!Unreadable.Contains(LocalPath(name))) return false;
+            LocalRetries[name] = () =>
+            {
+                LocalRetries.Remove(name);
+                retry();
+            };
+            return true;
+        }
+
+        static bool WriteLocal(string name, byte[] data, bool cloud, Action saved)
+        {
+            var path = LocalPath(name);
             try
             {
-                if (!SteamManager.Initialized)
+                WriteAtomic(path, data);
+            }
+            catch (Exception e)
+            {
+                if (!Unreadable.Contains(path)) LocalRetries[name] = () => WriteLocal(name, data, cloud, saved);
+                Debug.LogWarning("[Overlay] 本地存档写入失败 " + name + " " + e.Message);
+                return false;
+            }
+            var retry = LocalRetries.Remove(name);
+            if (cloud) Push(name, data, retry);
+            saved?.Invoke();
+            return true;
+        }
+
+        internal static void RetryPending()
+        {
+            if ((LocalRetries.Count == 0 && CloudRetries.Count == 0) || Time.unscaledTime < _nextRetry) return;
+            _nextRetry = Time.unscaledTime + 15f;
+            foreach (var name in new List<string>(LocalRetries.Keys))
+            {
+                LocalRetries[name]();
+            }
+            foreach (var name in new List<string>(CloudRetries.Keys))
+            {
+                if (LocalRetries.ContainsKey(name)) continue;
+                try
                 {
+                    var bytes = ReadBytes(LocalPath(name));
+                    if (bytes != null && bytes.Length > MaxFileBytes)
+                    {
+                        CloudRetries.Remove(name);
+                        Oversized.Add(name);
+                        continue;
+                    }
+                    if (Fingerprint(bytes) != CloudRetries[name]) continue;
+                    if (ReadCloud(name, out var remote) != CloudRead.Failed)
+                        FlushPending(name, bytes, Fingerprint(remote));
+                }
+                catch (Exception e) { Debug.LogWarning("[Overlay] 重试存档失败 " + name + " " + e.Message); }
+            }
+        }
+
+        static void FlushPending(string name, byte[] data, string current)
+        {
+            var target = CloudRetries[name];
+            if (current != target)
+            {
+                if (current != Missing && current != Baselines[name]) return;
+                if (!TryUpload(name, data)) return;
+            }
+            Baselines[name] = target;
+            ClearPending(name);
+        }
+
+        internal static void Push(string name, byte[] data, bool retry = false)
+        {
+            if (!_active || AccountId == 0 || !Baselines.TryGetValue(name, out var basis)) return;
+            string target;
+            if (data != null && data.Length > MaxFileBytes)
+            {
+                CloudRetries.Remove(name);
+                if (!Oversized.Add(name)) return;
+                target = LocalOnly;
+                Debug.LogWarning("[Overlay] 存档超过云端大小限制，仅保存在本地 " + name);
+            }
+            else
+            {
+                target = Fingerprint(data);
+                retry |= Oversized.Remove(name) || CloudRetries.ContainsKey(name);
+                if (!retry && basis != Unknown && TryUpload(name, data))
+                {
+                    Baselines[name] = target;
                     return;
                 }
+                CloudRetries[name] = target;
+                if (!retry) Debug.LogWarning("[Overlay] 云写入暂缓，已保留本地存档 " + name);
+            }
 
-                if (!SteamRemoteStorage.FileWrite(fileName, data, data.Length))
-                {
-                    Debug.LogWarning("[Overlay] 云存档写入失败: " + fileName);
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 云存档写入失败 " + fileName + ": " + e.Message);
-            }
-#endif
+            try { WriteAtomic(LocalPath(name) + ".pending", Utf8.GetBytes(basis + "|" + target), false); }
+            catch (Exception e) { Debug.LogWarning("[Overlay] 无法记录待同步存档 " + name + " " + e.Message); }
         }
 
-        public static void Delete(string fileName)
+        static void ClearPending(string name)
         {
-            if (string.IsNullOrEmpty(fileName))
-            {
-                return;
-            }
-
-#if UNITY_EDITOR
-            return;
-#elif !DISABLESTEAMWORKS
-            try
-            {
-                if (!SteamManager.Initialized || !SteamRemoteStorage.FileExists(fileName))
-                {
-                    return;
-                }
-
-                SteamRemoteStorage.FileDelete(fileName);
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 云存档删除失败 " + fileName + ": " + e.Message);
-            }
-#endif
+            File.Delete(LocalPath(name) + ".pending");
+            CloudRetries.Remove(name);
         }
 
-        static string LocalPath(string fileName)
+        internal static bool IsCurrentAccount
         {
-            return Path.Combine(Application.persistentDataPath, fileName);
-        }
-
-        static long UnixTime(DateTime utc)
-        {
-            return new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
-        }
-
-        static byte[] TryReadCloud(string fileName, out long timestamp)
-        {
-            timestamp = 0;
-#if UNITY_EDITOR
-            return null;
-#elif !DISABLESTEAMWORKS
-            try
+            get
             {
-                if (!SteamManager.Initialized || !SteamRemoteStorage.FileExists(fileName))
-                {
-                    return null;
-                }
-
-                var size = SteamRemoteStorage.GetFileSize(fileName);
-                if (size <= 0 || size > MaxFileBytes)
-                {
-                    Debug.LogWarning("[Overlay] 云存档文件跳过 " + fileName + " size=" + size);
-                    return null;
-                }
-
-                var buffer = new byte[size];
-                if (SteamRemoteStorage.FileRead(fileName, buffer, size) != size)
-                {
-                    return null;
-                }
-
-                timestamp = SteamRemoteStorage.GetFileTimestamp(fileName);
-                return buffer;
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 云存档读取失败 " + fileName + ": " + e.Message);
-                return null;
-            }
+#if !UNITY_EDITOR && !DISABLESTEAMWORKS
+                return _active && AccountId != 0 && SteamManager.Initialized &&
+                    SteamUser.GetSteamID().m_SteamID == AccountId;
 #else
-            return null;
+                return false;
 #endif
+            }
+        }
+
+#if !UNITY_EDITOR && !DISABLESTEAMWORKS
+        static bool Ready => IsCurrentAccount && SteamUser.BLoggedOn() &&
+            SteamRemoteStorage.IsCloudEnabledForAccount() && SteamRemoteStorage.IsCloudEnabledForApp();
+#endif
+
+        static bool TryUpload(string name, byte[] data)
+        {
+#if !UNITY_EDITOR && !DISABLESTEAMWORKS
+            try
+            {
+                if (!Ready) return false;
+                if (data == null) return !SteamRemoteStorage.FileExists(name) || SteamRemoteStorage.FileDelete(name);
+                return data.Length > 0 && data.Length <= MaxFileBytes &&
+                    SteamRemoteStorage.FileWrite(name, data, data.Length);
+            }
+            catch (Exception e) { Debug.LogWarning("[Overlay] 云存档写入失败 " + name + " " + e.Message); }
+#endif
+            return false;
+        }
+
+        static CloudRead ReadCloud(string name, out byte[] data)
+        {
+            data = null;
+#if !UNITY_EDITOR && !DISABLESTEAMWORKS
+            try
+            {
+                if (!Ready) return CloudRead.Failed;
+                if (!SteamRemoteStorage.FileExists(name)) return Ready ? CloudRead.Missing : CloudRead.Failed;
+                var size = SteamRemoteStorage.GetFileSize(name);
+                if (size <= 0 || size > MaxFileBytes) return CloudRead.Failed;
+                var buffer = new byte[size];
+                if (SteamRemoteStorage.FileRead(name, buffer, size) != size || !Ready) return CloudRead.Failed;
+                data = buffer;
+                return CloudRead.Found;
+            }
+            catch (Exception e) { Debug.LogWarning("[Overlay] 云存档读取失败 " + name + " " + e.Message); }
+#endif
+            return CloudRead.Failed;
         }
     }
 }

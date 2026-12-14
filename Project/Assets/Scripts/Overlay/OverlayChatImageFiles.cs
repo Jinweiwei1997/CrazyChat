@@ -11,7 +11,7 @@ namespace CrazyChat.Overlay
 
         public static string Root
         {
-            get => string.IsNullOrEmpty(_root) ? Path.Combine(Application.persistentDataPath, "chat_images") : _root;
+            get => string.IsNullOrEmpty(_root) ? OverlayCloudFiles.LocalPath("chat_images") : _root;
             set => _root = value;
         }
 
@@ -26,8 +26,7 @@ namespace CrazyChat.Overlay
             var name = friendId + "_" + OverlayChatImageCodec.SanitizeId(id) + ".jpg";
             try
             {
-                Directory.CreateDirectory(Root);
-                File.WriteAllBytes(Path.Combine(Root, name), jpeg);
+                OverlayCloudFiles.WriteAtomic(Path.Combine(Root, name), jpeg, backup: false);
                 return name;
             }
             catch (Exception e)
@@ -35,6 +34,24 @@ namespace CrazyChat.Overlay
                 Debug.LogWarning("[Overlay] 写入聊天图片失败: " + e.Message);
                 return null;
             }
+        }
+
+        internal static void ImportLegacy(ulong friendId, OverlayChatMessage message)
+        {
+            if (string.IsNullOrEmpty(message.image) || message.imageGone ||
+                message.image != friendId + "_" + OverlayChatImageCodec.SanitizeId(message.id) + ".jpg") return;
+            var path = PathOf(message.image);
+            if (path == null || File.Exists(path)) return;
+            var old = Path.Combine(OverlayCloudFiles.LegacyRoot, "chat_images", message.image);
+            try
+            {
+                if (!File.Exists(old) || new FileInfo(old).Length > OverlayChatImageCodec.MaxJpegBytes) return;
+                var bytes = File.ReadAllBytes(old);
+                if (OverlayChatImageCodec.TryReadJpegSize(bytes, out var width, out var height) &&
+                    width <= OverlayChatImageCodec.MaxDecodeSide && height <= OverlayChatImageCodec.MaxDecodeSide)
+                    OverlayCloudFiles.WriteAtomic(path, bytes, backup: false);
+            }
+            catch (Exception e) { Debug.LogWarning("[Overlay] 迁移本机聊天图片失败 " + e.Message); }
         }
 
         public static byte[] Load(string fileName)

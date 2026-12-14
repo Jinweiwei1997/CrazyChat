@@ -34,9 +34,9 @@ namespace CrazyChat.Overlay
         RectTransform _windowLayer;
         RectTransform _modalLayer;
         Text _hint;
+        string _friendHint;
         float _nextStatsSave;
         float _nextTapSend;
-        int _pendingVk;
         readonly Dictionary<ulong, FriendAvatarChip> _chips = new Dictionary<ulong, FriendAvatarChip>();
         readonly List<PlayingFriend> _bagged = new List<PlayingFriend>();
         readonly List<ulong> _targets = new List<ulong>();
@@ -165,7 +165,7 @@ namespace CrazyChat.Overlay
 
             _service.Changed += Rebuild;
             Rebuild();
-            ApplyUserSettings();
+            ApplySettings();
             _raycasterHost = canvasGo.GetComponent<GraphicRaycasterHost>();
             return _raycasterHost;
         }
@@ -187,7 +187,13 @@ namespace CrazyChat.Overlay
             }
         }
 
-        public void ApplyUserSettings()
+        public void CommitUserSettings()
+        {
+            ApplySettings();
+            _settings?.Save();
+        }
+
+        public void ApplySettings()
         {
             if (_settings == null)
             {
@@ -198,7 +204,6 @@ namespace CrazyChat.Overlay
                 _settings.ThemeHue,
                 _settings.ThemeIntensity);
             ApplyTestMode();
-            _settings.Save();
             var window = GetComponent<TransparentOverlayWindow>();
             if (window != null)
             {
@@ -233,7 +238,6 @@ namespace CrazyChat.Overlay
                     PlayingFriendsService.TestFriendId2,
                     PlayingFriendsService.TestFriendId3
                 };
-                var changed = false;
                 for (var i = 0; i < ids.Length; i++)
                 {
                     if (_store.Has(ids[i]))
@@ -242,12 +246,6 @@ namespace CrazyChat.Overlay
                     }
 
                     _store.SetPixel(ids[i], OverlayLayoutStore.DefaultPixel(i, ChipSize));
-                    changed = true;
-                }
-
-                if (changed)
-                {
-                    _store.Save();
                 }
             }
 
@@ -409,6 +407,10 @@ namespace CrazyChat.Overlay
             }
 
             _avatarPresence?.Unbind();
+        }
+
+        void OnDisable()
+        {
             _stats?.SaveIfDirty();
         }
 
@@ -475,9 +477,9 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (OverlayTapSync.TryDecode(actionId, out var vk))
+            if (OverlayTapSync.IsTap(actionId))
             {
-                PlayInputIcon(fromChip, vk);
+                PlayInputIcon(fromChip);
                 return;
             }
 
@@ -705,9 +707,7 @@ namespace CrazyChat.Overlay
                 LocalChip.SetTapCount(_stats.Count);
             }
 
-            var vk = _pendingVk;
-            _pendingVk = 0;
-            BroadcastTap(vk);
+            BroadcastTap();
         }
 
         void OnInputDown(int vk)
@@ -718,42 +718,33 @@ namespace CrazyChat.Overlay
             {
                 CloseTransientPanels();
             }
-            var displayVk = _settings != null && _settings.ShowInputIcons
-                ? vk
-                : OverlayInputIcons.RandomVirtualKey(vk);
-            _pendingVk = displayVk;
-            PlayInputIcon(LocalChip, displayVk);
+
+            PlayInputIcon(LocalChip, vk);
         }
 
-        void PlayInputIcon(FriendAvatarChip chip, int vk)
+        void PlayInputIcon(FriendAvatarChip chip, int localVk = 0)
         {
-            if (vk == 0 || chip == null || _inputPop == null)
+            if (_settings == null || !_settings.ShowInputIcons || chip == null || _inputPop == null)
             {
                 return;
             }
 
-            var icon = OverlayInputIcons.Get(vk);
+            var icon = chip.IsLocal ? OverlayInputIcons.Get(localVk) : OverlayInputIcons.GetRandom();
             if (icon == null)
             {
                 return;
             }
 
-            var scale = _settings != null ? _settings.Scale : 1f;
+            var scale = _settings.Scale;
             var origin = chip.FollowPosition + new Vector2(
                 ChipSize * 0.44f * scale,
                 (ChipSize * 0.5f + 4f) * scale);
-            var theme = _settings != null ? _settings.SettingsTheme : 1;
-            _inputPop.Play(origin, icon, OverlaySkin.InputIconColor(theme), scale);
+            _inputPop.Play(origin, icon, OverlaySkin.InputIconColor(_settings.SettingsTheme), scale);
         }
 
-        void BroadcastTap(int vk)
+        void BroadcastTap()
         {
-            if (_interact == null || _settings == null || _service == null)
-            {
-                return;
-            }
-
-            if (vk == 0)
+            if (_settings == null || !_settings.ShowInputIcons || _interact == null || _service == null)
             {
                 return;
             }
@@ -764,11 +755,10 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            var payload = OverlayTapSync.Encode(vk);
             var sent = false;
             VisitPlayingFriends(id =>
             {
-                _interact.Send(id, payload);
+                _interact.Send(id, OverlayTapSync.Payload);
                 sent = true;
             });
             if (sent)
@@ -938,6 +928,8 @@ namespace CrazyChat.Overlay
             {
                 _nextStatsSave = Time.unscaledTime + 2f;
                 _stats?.SaveIfDirty();
+                OverlayCloudFiles.RetryPending();
+                RefreshHint();
             }
 
         }
@@ -964,8 +956,6 @@ namespace CrazyChat.Overlay
                     if (!_store.TryGetPixel(friend.SteamId, out var localPos))
                     {
                         localPos = OverlayLayoutStore.LocalDefaultPixel(ChipSize);
-                        _store.SetPixel(friend.SteamId, localPos);
-                        layoutDirty = true;
                     }
 
                     chip.SetLayoutPosition(Clamp(localPos));
@@ -1056,12 +1046,19 @@ namespace CrazyChat.Overlay
 
             if (friends.Count == 0)
             {
-                _hint.text = SteamManager.Initialized ? "暂无在线好友" : "Steam 未连接";
+                _friendHint = SteamManager.Initialized ? "暂无在线好友" : "Steam 未连接";
             }
             else
             {
-                _hint.text = playingFriends + " 位好友在玩 · 麻袋 " + _bagged.Count;
+                _friendHint = playingFriends + " 位好友在玩 · 麻袋 " + _bagged.Count;
             }
+            RefreshHint();
+        }
+
+        void RefreshHint()
+        {
+            if (_hint != null)
+                _hint.text = _chatStore?.SavePending == true ? "聊天记录暂时无法保存，正在重试" : _friendHint;
         }
 
         FriendAvatarChip EnsureChip(PlayingFriend friend, int index)
@@ -1104,7 +1101,7 @@ namespace CrazyChat.Overlay
             }
 
             _settings.ResetScale();
-            ApplyUserSettings();
+            CommitUserSettings();
         }
 
         public Vector2 Clamp(Vector2 pixel)

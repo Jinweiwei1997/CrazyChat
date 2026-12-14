@@ -49,7 +49,7 @@ namespace CrazyChat.Overlay
         void OnEnable()
         {
 #if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized)
+            if (OverlayCloudFiles.IsCurrentAccount)
             {
                 _personaCallback = Callback<PersonaStateChange_t>.Create(OnPersonaStateChange);
                 _avatarCallback = Callback<AvatarImageLoaded_t>.Create(OnAvatarLoaded);
@@ -108,7 +108,7 @@ namespace CrazyChat.Overlay
         public void OpenProfile(ulong steamId)
         {
 #if !DISABLESTEAMWORKS
-            if (!SteamManager.Initialized)
+            if (!OverlayCloudFiles.IsCurrentAccount)
             {
                 return;
             }
@@ -128,7 +128,7 @@ namespace CrazyChat.Overlay
             }
 
 #if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized)
+            if (OverlayCloudFiles.IsCurrentAccount)
             {
                 var name = SteamFriends.GetFriendPersonaName(new CSteamID(steamId));
                 if (!string.IsNullOrEmpty(name))
@@ -146,7 +146,7 @@ namespace CrazyChat.Overlay
             _visible.Clear();
 
 #if !DISABLESTEAMWORKS
-            if (SteamManager.Initialized)
+            if (OverlayCloudFiles.IsCurrentAccount)
             {
                 CollectSteamFriends();
             }

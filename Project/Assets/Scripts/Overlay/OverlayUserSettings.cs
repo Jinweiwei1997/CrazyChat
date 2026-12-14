@@ -207,64 +207,50 @@ namespace CrazyChat.Overlay
             EnsureCheckin();
             _savedTestMode = ReadSavedTestMode();
             TestMode = Application.isEditor || _savedTestMode;
-            OverlayCloudFiles.SyncFromCloud(OverlayAvatarCodec.FileA, OverlayAvatarCodec.LocalPathA);
-            OverlayCloudFiles.SyncFromCloud(OverlayAvatarCodec.FileB, OverlayAvatarCodec.LocalPathB);
-            var json = ReadLocal();
+            var data = OverlayCloudFiles.ReadJson<PrefsFile>(FileName, ValidPrefs);
+            // An explicit clear sets version zero. A lingering import option must not undo it.
+            var importPair = data != null && data.avatarVersion > 0;
+            OverlayCloudFiles.LoadAvatar(OverlayAvatarCodec.FileA, importPair);
+            OverlayCloudFiles.LoadAvatar(OverlayAvatarCodec.FileB, importPair);
+            if (data == null) return;
 
-            if (string.IsNullOrEmpty(json))
+            Scale = Mathf.Clamp(data.scale, MinScale, MaxScale);
+            FireworkScale = Mathf.Clamp(data.fireworkScale, MinScale, MaxScale);
+            AlwaysOnTop = data.alwaysOnTop;
+            DisableDrag = data.disableDrag;
+            FlipHorizontal = data.flipHorizontal;
+            AutoStart = data.autoStart;
+            ShowInputIcons = data.showInputIcons;
+            ShowCheckin = data.showCheckin;
+            SettingsTheme = data.settingsTheme == MaxPresetTheme
+                ? MaxPresetTheme
+                : MinSettingsTheme;
+            ThemeHue = Mathf.Clamp01(data.themeHue);
+            ThemeIntensity = Mathf.Clamp01(data.themeIntensity);
+            ReduceTransparency = data.reduceTransparency;
+            TargetDisplayIndex = Mathf.Max(0, data.targetDisplayIndex);
+            AvatarVersion = data.avatarVersion;
+            _avatarPresets = new AvatarPreset[AvatarPresetCount];
+            if (data.avatarPresets != null)
+                Array.Copy(data.avatarPresets, _avatarPresets, Math.Min(data.avatarPresets.Length, AvatarPresetCount));
+            Todos = data.todos ?? new List<TodoItem>();
+            Todos.RemoveAll(item => item == null);
+            EnsureCheckin();
+            foreach (var item in Todos)
             {
-                return;
+                if (string.IsNullOrEmpty(item.id)) item.id = Guid.NewGuid().ToString("N");
+                if (!Enum.IsDefined(typeof(TodoFrequency), item.frequency))
+                    item.frequency = TodoFrequency.Once;
             }
+        }
 
-            try
-            {
-                var data = JsonUtility.FromJson<PrefsFile>(json);
-                if (data == null)
-                {
-                    return;
-                }
-
-                Scale = Mathf.Clamp(data.scale, MinScale, MaxScale);
-                FireworkScale = !HasPrefsKey(json, "fireworkScale")
-                    ? 1f
-                    : Mathf.Clamp(data.fireworkScale, MinScale, MaxScale);
-                AlwaysOnTop = data.alwaysOnTop;
-                DisableDrag = data.disableDrag;
-                FlipHorizontal = data.flipHorizontal;
-                AutoStart = data.autoStart;
-                ShowInputIcons = data.showInputIcons;
-                // Missing field in old prefs → default true (JsonUtility bool defaults false).
-                ShowCheckin = !HasPrefsKey(json, "showCheckin") || data.showCheckin;
-                SettingsTheme = data.settingsTheme == MaxPresetTheme
-                    ? MaxPresetTheme
-                    : MinSettingsTheme;
-                ThemeHue = Mathf.Clamp01(data.themeHue);
-                ThemeIntensity = Mathf.Clamp01(data.themeIntensity);
-                ReduceTransparency = data.reduceTransparency;
-                TargetDisplayIndex = Mathf.Max(0, data.targetDisplayIndex);
-                AvatarVersion = data.avatarVersion;
-                _avatarPresets = new AvatarPreset[AvatarPresetCount];
-                if (data.avatarPresets != null)
-                    Array.Copy(data.avatarPresets, _avatarPresets, Math.Min(data.avatarPresets.Length, AvatarPresetCount));
-                Todos = data.todos ?? new List<TodoItem>();
-                Todos.RemoveAll(item => item == null);
-                EnsureCheckin();
-                foreach (var item in Todos)
-                {
-                    if (string.IsNullOrEmpty(item.id)) item.id = Guid.NewGuid().ToString("N");
-                    if (!Enum.IsDefined(typeof(TodoFrequency), item.frequency))
-                        item.frequency = TodoFrequency.Once;
-                }
-                if (!OverlayAvatarRules.IsEnabled(AvatarVersion, OverlayAvatarCodec.LocalPathA,
-                        OverlayAvatarCodec.LocalPathB))
-                {
-                    AvatarVersion = 0;
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 读取基础设置失败: " + e.Message);
-            }
+        static bool ValidPrefs(PrefsFile data, string json)
+        {
+            // scale has existed since the first prefs version. Missing later fields are valid.
+            if (!HasPrefsKey(json, "scale") || !(data.scale > 0f) || float.IsInfinity(data.scale)) return false;
+            if (!HasPrefsKey(json, "fireworkScale")) data.fireworkScale = 1f;
+            if (!HasPrefsKey(json, "showCheckin")) data.showCheckin = true;
+            return true;
         }
 
         public void Save()
@@ -288,7 +274,7 @@ namespace CrazyChat.Overlay
                 avatarPresets = _avatarPresets,
                 todos = Todos
             }, true);
-            WriteLocal(json);
+            OverlayCloudFiles.WriteText(FileName, json);
         }
 
         public void AddScale(float delta)
@@ -344,8 +330,11 @@ namespace CrazyChat.Overlay
 
         public void SetReduceTransparency(bool value) => ReduceTransparency = value;
 
-        public bool AvatarEnabled =>
-            OverlayAvatarRules.IsEnabled(AvatarVersion, OverlayAvatarCodec.LocalPathA, OverlayAvatarCodec.LocalPathB);
+        bool AvatarFilesReady => OverlayCloudFiles.IsUsable(OverlayAvatarCodec.LocalPathA) &&
+            OverlayCloudFiles.IsUsable(OverlayAvatarCodec.LocalPathB) &&
+            OverlayAvatarRules.FilesReady(OverlayAvatarCodec.LocalPathA, OverlayAvatarCodec.LocalPathB);
+
+        public bool AvatarEnabled => AvatarVersion > 0 && AvatarFilesReady;
 
         public bool TrySetAvatarSlot(bool slotA, byte[] sourceImage)
         {
@@ -361,7 +350,7 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
-            if (OverlayAvatarRules.FilesReady(OverlayAvatarCodec.LocalPathA, OverlayAvatarCodec.LocalPathB))
+            if (AvatarFilesReady)
             {
                 AvatarVersion = Mathf.Max(1, AvatarVersion + 1);
             }
@@ -388,59 +377,12 @@ namespace CrazyChat.Overlay
 
         static bool ReadSavedTestMode()
         {
-            try
-            {
-                var path = Path.Combine(Application.persistentDataPath, TestModeFileName);
-                if (!File.Exists(path))
-                {
-                    return false;
-                }
-
-                var text = File.ReadAllText(path).Trim();
-                return text == "1";
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 读取测试模式失败: " + e.Message);
-                return false;
-            }
+            return OverlayCloudFiles.ReadLocalFlag(TestModeFileName);
         }
 
         static void WriteSavedTestMode(bool value)
         {
-            try
-            {
-                Directory.CreateDirectory(Application.persistentDataPath);
-                File.WriteAllText(Path.Combine(Application.persistentDataPath, TestModeFileName), value ? "1" : "0");
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 写入测试模式失败: " + e.Message);
-            }
-        }
-
-        static string ReadLocal()
-        {
-            try
-            {
-                return OverlayCloudFiles.ReadText(FileName);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static void WriteLocal(string json)
-        {
-            try
-            {
-                OverlayCloudFiles.WriteText(FileName, json);
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Overlay] 写入基础设置失败: " + e.Message);
-            }
+            OverlayCloudFiles.WriteText(TestModeFileName, value ? "1" : "0", cloud: false);
         }
 
         static bool HasPrefsKey(string json, string key)

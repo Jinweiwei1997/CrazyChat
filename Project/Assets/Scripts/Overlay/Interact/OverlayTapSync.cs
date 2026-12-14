@@ -1,35 +1,21 @@
 namespace CrazyChat.Overlay.Interact
 {
     /// <summary>
-    /// 按键图标同步走互动通道，不进聊天、不进互动菜单。
+    /// 通道 2 只同步一次敲击。键码留在本机，接收方自己选择图标。
     /// </summary>
     public static class OverlayTapSync
     {
-        public const string Prefix = "tap|";
+        const string Prefix = "tap|";
+        public const string Payload = Prefix + "i";
 
-        public static string Encode(int vk)
+        public static bool IsTap(string actionId)
         {
-            return Prefix + "i|" + vk;
-        }
+            if (actionId == Payload) return true;
 
-        public static bool TryDecode(string actionId, out int vk)
-        {
-            vk = 0;
-            if (string.IsNullOrEmpty(actionId) || !actionId.StartsWith(Prefix))
-            {
-                return false;
-            }
-
-            var raw = actionId.Substring(Prefix.Length);
-            var split = raw.IndexOf('|');
-            if (split < 0)
-            {
-                return true;
-            }
-
-            // Also accepts the old tap|effect|vk payload during rolling upgrades.
-            int.TryParse(raw.Substring(split + 1), out vk);
-            return true;
+            // 兼容旧版 tap|i|vk 和 tap|effect|vk，忽略附带的键码。
+            if (actionId == null || !actionId.StartsWith(Prefix, System.StringComparison.Ordinal)) return false;
+            var separator = actionId.IndexOf('|', Prefix.Length);
+            return separator > Prefix.Length && separator < actionId.Length - 1;
         }
     }
 }
