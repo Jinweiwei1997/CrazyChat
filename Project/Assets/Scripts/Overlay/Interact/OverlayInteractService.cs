@@ -25,6 +25,53 @@ namespace CrazyChat.Overlay.Interact
         public event Action<ulong, string> Received;
 
         readonly IntPtr[] _receiveBuffer = new IntPtr[8];
+        PlayingFriendsService _friends;
+        OverlayTapStats _stats;
+        OverlayInteractFx _fx;
+        float _nextUse;
+        float _nextTapSend;
+
+        internal void Bind(PlayingFriendsService friends, OverlayTapStats stats, OverlayInteractFx fx)
+        {
+            _friends = friends;
+            _stats = stats;
+            _fx = fx;
+        }
+
+        internal bool CanAfford(IOverlayInteractAction action)
+        {
+            return _stats.Count >= _friends.Config.GetInteractCost(action.Id);
+        }
+
+        // 特效、测试消息和钓鱼按钮共享一次点击冷却，按键图标单独限频。
+        internal bool TryBeginUse()
+        {
+            if (Time.unscaledTime < _nextUse) return false;
+            _nextUse = Time.unscaledTime + Mathf.Max(0f, _friends.Config.interactCooldown);
+            return true;
+        }
+
+        internal void Use(IOverlayInteractAction action, FriendAvatarChip local, FriendAvatarChip target)
+        {
+            if (!TryBeginUse() || !_stats.TrySpend(_friends.Config.GetInteractCost(action.Id))) return;
+            action.Play(_fx, local.FollowPosition, target.FollowPosition);
+            Send(target.SteamId, action.Id);
+        }
+
+        internal void PlayRemote(string actionId, FriendAvatarChip from, FriendAvatarChip local)
+        {
+            if (local != null && OverlayInteractCatalog.TryGet(actionId, out var action))
+                action.Play(_fx, from.FollowPosition, local.FollowPosition);
+        }
+
+        internal void BroadcastTap()
+        {
+            if (Time.unscaledTime < _nextTapSend) return;
+            if (_friends.VisitPlayingFriends(SendTap))
+                _nextTapSend = Time.unscaledTime + Mathf.Max(0.05f, _friends.Config.interactCooldown);
+        }
+
+        void SendTap(ulong friendId) => Send(friendId, OverlayTapSync.Payload);
 
 #if !DISABLESTEAMWORKS
         Callback<SteamNetworkingMessagesSessionRequest_t> _sessionCallback;

@@ -26,10 +26,8 @@ namespace CrazyChat.Overlay
         int _lastFriendPressFrame = -1;
         float _sendFriendIdleAt;
         readonly Dictionary<ulong, int> _remoteVersion = new Dictionary<ulong, int>();
-        readonly Dictionary<ulong, int> _pushedVersion = new Dictionary<ulong, int>();
-        readonly HashSet<ulong> _requested = new HashSet<ulong>();
-        readonly Dictionary<string, Dictionary<int, string>> _chunkBuf = new Dictionary<string, Dictionary<int, string>>();
-        readonly Dictionary<string, int> _chunkTotal = new Dictionary<string, int>();
+        readonly Dictionary<ulong, OverlayAvatarSync.IncomingPair> _incoming =
+            new Dictionary<ulong, OverlayAvatarSync.IncomingPair>();
 
         Sprite _localA;
         Sprite _localB;
@@ -90,31 +88,27 @@ namespace CrazyChat.Overlay
         {
             ReloadLocalSprites();
             ApplyLocalChip();
-            _pushedVersion.Clear();
-            PushImagesToDesktopFriends();
+            if (_interact == null) return;
+            var version = OverlayAvatarSync.EncodeVersion(LocalVersion);
+            _view.VisitPlayingFriends(id => _interact.Send(id, version));
         }
+
+        int LocalVersion => _localA != null && _localB != null ? _settings.AvatarVersion : 0;
 
         public void OnDesktopFriendAdded(ulong steamId)
         {
-            if (steamId == 0 || _interact == null)
-            {
-                return;
-            }
+            if (steamId == 0 || _interact == null) return;
 
-            if (LocalEnabled)
-            {
-                int pushed;
-                _pushedVersion.TryGetValue(steamId, out pushed);
-                var ver = _settings.AvatarVersion;
-                if (pushed != ver)
-                {
-                    _interact.Send(steamId, OverlayAvatarSync.EncodeVersion(ver));
-                    PushImagesTo(steamId);
-                    _pushedVersion[steamId] = ver;
-                }
-            }
+            // 先显示已确认的整对缓存，再查询当前版本。重新上桌也能补上离线期间的变化。
+            if (_remoteVersion.TryGetValue(steamId, out var version) && version > 0)
+                ApplyRemoteChip(steamId);
+            _interact.Send(steamId, OverlayAvatarSync.EncodeRequest(0));
+        }
 
-            EnsureRemote(steamId);
+        internal void OnDesktopFriendRemoved(ulong steamId)
+        {
+            _incoming.Remove(steamId);
+            if (!_view.IsPresent(steamId)) _remoteVersion.Remove(steamId);
         }
 
         void SetLocalActive(bool active)
@@ -189,7 +183,7 @@ namespace CrazyChat.Overlay
             }
         }
 
-        void ApplyLocalChip()
+        internal void ApplyLocalChip()
         {
             var chip = _view != null ? _view.LocalChip : null;
             if (chip == null)
@@ -197,7 +191,7 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (LocalEnabled && _localA != null && _localB != null)
+            if (LocalVersion > 0)
             {
                 chip.SetPresenceSprites(_localA, _localB, false);
                 chip.SetPresenceActive(_localActive);
@@ -206,54 +200,6 @@ namespace CrazyChat.Overlay
             {
                 chip.ClearPresenceSprites();
             }
-        }
-
-        public void RefreshChip(FriendAvatarChip chip)
-        {
-            if (chip == null || chip.IsLocal)
-            {
-                ApplyLocalChip();
-                return;
-            }
-
-            EnsureRemote(chip.SteamId);
-        }
-
-        void EnsureRemote(ulong steamId)
-        {
-            if (_interact == null || steamId == 0)
-            {
-                return;
-            }
-
-            int known;
-            _remoteVersion.TryGetValue(steamId, out known);
-            var pathA = OverlayAvatarCodec.CachePath(steamId, true);
-            var pathB = OverlayAvatarCodec.CachePath(steamId, false);
-            if (known > 0 && OverlayAvatarRules.FilesReady(pathA, pathB))
-            {
-                ApplyRemoteChip(steamId);
-                return;
-            }
-
-            if (_requested.Add(steamId))
-            {
-                _interact.Send(steamId, OverlayAvatarSync.EncodeRequest(0));
-            }
-        }
-
-        void PushImagesToDesktopFriends()
-        {
-            if (!LocalEnabled || _interact == null)
-            {
-                return;
-            }
-
-            _view.VisitPlayingFriends(id =>
-            {
-                PushImagesTo(id);
-                _interact.Send(id, OverlayAvatarSync.EncodeVersion(_settings.AvatarVersion));
-            });
         }
 
         void PushImagesTo(ulong steamId)
@@ -288,96 +234,126 @@ namespace CrazyChat.Overlay
 
         void OnReceived(ulong fromId, string actionId)
         {
+            if (OverlayAvatarSync.TryDecodeVersion(actionId, out var version))
+            {
+                OnRemoteVersion(fromId, version);
+                return;
+            }
+
+            // 旧端复用版本号时，图片和版本通知必须相邻。按键等无关消息不能确认换图。
+            var isChunk = OverlayAvatarSync.TryDecodeChunk(actionId, out var slot, out var ver, out var index,
+                out var total, out var piece);
+            if (_incoming.TryGetValue(fromId, out var pair) &&
+                (pair.Complete || (!isChunk && _remoteVersion.TryGetValue(fromId, out var cached) && pair.Version == cached)))
+            {
+                _incoming.Remove(fromId);
+                pair = null;
+            }
+
             if (OverlayAvatarSync.TryDecodePresence(actionId, out var active))
             {
                 if (active && _view != null && _view.TryGetChip(fromId, out var chip) && chip != null && !chip.IsLocal)
                 {
-                    if (!chip.HasPresenceSprites) ApplyRemoteChip(fromId);
                     chip.PlayFriendPress();
                 }
                 return;
             }
 
-            if (OverlayAvatarSync.TryDecodeVersion(actionId, out var ver))
+            if (OverlayAvatarSync.TryDecodeRequest(actionId, out var requested))
             {
-                int have;
-                _remoteVersion.TryGetValue(fromId, out have);
-                if (ver > 0 && ver != have)
-                {
-                    _requested.Remove(fromId);
-                    _interact.Send(fromId, OverlayAvatarSync.EncodeRequest(ver));
-                }
-
+                // r|0 查询版本，r|正数 只传对应的两张图，避免版本通知和图片相互触发重发。
+                if (requested > 0 && requested == LocalVersion) PushImagesTo(fromId);
+                else _interact.Send(fromId, OverlayAvatarSync.EncodeVersion(LocalVersion));
                 return;
             }
 
-            if (OverlayAvatarSync.TryDecodeRequest(actionId, out _))
-            {
-                if (LocalEnabled)
-                {
-                    _interact.Send(fromId, OverlayAvatarSync.EncodeVersion(_settings.AvatarVersion));
-                    PushImagesTo(fromId);
-                    _interact.Send(fromId, OverlayAvatarSync.EncodePresence(false));
-                }
+            if (!isChunk) return;
 
+            const int maxEncodedChars = (OverlayAvatarCodec.MaxBytes + 2) / 3 * 4;
+            if (total > (maxEncodedChars + OverlayAvatarSync.ChunkChars - 1) / OverlayAvatarSync.ChunkChars) return;
+            if (!_view.TryGetChip(fromId, out var target) || target == null || target.IsLocal) return;
+
+            if (_remoteVersion.TryGetValue(fromId, out var applied) && applied == 0 && pair?.Version != ver)
                 return;
-            }
-
-            if (OverlayAvatarSync.TryDecodeChunk(actionId, out var slot, out var version, out var index, out var total,
-                    out var piece))
-            {
-                var key = fromId + "|" + slot + "|" + version;
-                if (!_chunkBuf.TryGetValue(key, out var map))
-                {
-                    map = new Dictionary<int, string>();
-                    _chunkBuf[key] = map;
-                }
-
-                map[index] = piece;
-                _chunkTotal[key] = total;
-                if (map.Count < total)
-                {
-                    return;
-                }
-
-                if (!OverlayAvatarSync.TryAssemble(map, total, out var png))
-                {
-                    return;
-                }
-
-                _chunkBuf.Remove(key);
-                _chunkTotal.Remove(key);
-                var path = OverlayAvatarCodec.CachePath(fromId, slot == 'A' || slot == 'a');
-                if (!OverlayAvatarCodec.TryWrite(path, png))
-                {
-                    return;
-                }
-
-                _remoteVersion[fromId] = version;
-                ApplyRemoteChip(fromId);
-            }
+            if (pair != null && ver < pair.Version && pair.Version > applied) return;
+            if (pair == null || ver != pair.Version)
+                _incoming[fromId] = pair = new OverlayAvatarSync.IncomingPair(ver);
+            pair.Add(slot, index, total, piece);
+            if (!pair.Complete || (!pair.Announced && ver <= applied)) return;
+            _incoming.Remove(fromId);
+            ApplyIncomingPair(fromId, target, pair);
         }
 
-        void ApplyRemoteChip(ulong steamId)
+        void ApplyIncomingPair(ulong fromId, FriendAvatarChip target, OverlayAvatarSync.IncomingPair pair)
         {
-            if (_view == null || !_view.TryGetChip(steamId, out var chip) || chip == null || chip.IsLocal)
+            if (!pair.TryAssemblePair(out var a, out var b)) return;
+
+            var idle = OverlayAvatarCodec.LoadSprite(a);
+            var activeSprite = OverlayAvatarCodec.LoadSprite(b);
+            if (idle == null || activeSprite == null || !OverlayAvatarCodec.TryCachePair(fromId, a, b))
             {
+                DestroySprite(ref idle);
+                DestroySprite(ref activeSprite);
                 return;
             }
 
-            var pathA = OverlayAvatarCodec.CachePath(steamId, true);
-            var pathB = OverlayAvatarCodec.CachePath(steamId, false);
-            int ver;
-            _remoteVersion.TryGetValue(steamId, out ver);
-            if (!OverlayAvatarRules.IsEnabled(Mathf.Max(1, ver), pathA, pathB))
+            _remoteVersion[fromId] = pair.Version;
+            target.SetPresenceSprites(idle, activeSprite, true);
+        }
+
+        void OnRemoteVersion(ulong id, int version)
+        {
+            if (version < 0) return;
+            var onDesk = _view.TryGetChip(id, out var chip) && chip != null && !chip.IsLocal;
+            if (version == 0)
             {
-                chip.ClearPresenceSprites();
+                _incoming.Remove(id);
+                _remoteVersion[id] = 0;
+                if (onDesk) chip.ClearPresenceSprites();
+                OverlayAvatarCodec.DeleteQuiet(OverlayAvatarCodec.CachePath(id, true));
+                OverlayAvatarCodec.DeleteQuiet(OverlayAvatarCodec.CachePath(id, false));
                 return;
             }
 
-            var sa = OverlayAvatarCodec.LoadSprite(pathA);
-            var sb = OverlayAvatarCodec.LoadSprite(pathB);
-            chip.SetPresenceSprites(sa, sb, true);
+            if (!onDesk)
+            {
+                _remoteVersion.Remove(id);
+                return;
+            }
+
+            _remoteVersion.TryGetValue(id, out var have);
+            if (_incoming.TryGetValue(id, out var pair))
+            {
+                // 旧端主动换图先发分片，最后才报版本。
+                if (pair.Complete && version == pair.Version)
+                {
+                    _incoming.Remove(id);
+                    ApplyIncomingPair(id, chip, pair);
+                    return;
+                }
+                if (pair.Announced && version == pair.Version) return;
+                if (pair.Version > have && version < pair.Version) return;
+            }
+
+            // 旧端回复查询时先报版本再附图。同号也接收随包图片，但不主动重传。
+            _incoming[id] = new OverlayAvatarSync.IncomingPair(version, announced: true);
+            if (version != have) _interact.Send(id, OverlayAvatarSync.EncodeRequest(version));
+        }
+
+        void ApplyRemoteChip(ulong id)
+        {
+            if (!_view.TryGetChip(id, out var chip) || chip == null || chip.IsLocal) return;
+            var a = OverlayAvatarCodec.LoadSprite(OverlayAvatarCodec.CachePath(id, true));
+            var b = OverlayAvatarCodec.LoadSprite(OverlayAvatarCodec.CachePath(id, false));
+            if (a != null && b != null)
+            {
+                chip.SetPresenceSprites(a, b, true);
+                return;
+            }
+
+            DestroySprite(ref a);
+            DestroySprite(ref b);
+            _remoteVersion.Remove(id);
         }
 
         void OnDestroy()

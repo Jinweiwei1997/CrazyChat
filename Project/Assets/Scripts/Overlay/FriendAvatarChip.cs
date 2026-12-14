@@ -293,38 +293,11 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (_runtimeSprite != null)
-            {
-                Destroy(_runtimeSprite);
-                _runtimeSprite = null;
-            }
-
-            if (_friend.Avatar != null)
-            {
-                _runtimeSprite = Sprite.Create(
-                    _friend.Avatar,
-                    new Rect(0, 0, _friend.Avatar.width, _friend.Avatar.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f,
-                    0,
-                    SpriteMeshType.FullRect);
-                _avatar.sprite = _runtimeSprite;
-                _avatar.color = Color.white;
-            }
-            else
-            {
-                _avatar.sprite = OverlaySprites.RoundedSquare;
-                _avatar.color = _friend.IsLocal
-                    ? new Color(0.35f, 0.62f, 0.95f)
-                    : new Color(0.55f, 0.58f, 0.65f);
-            }
-
-            var label = _friend.Name;
-            _nameText.text = label;
+            ApplyAvatar();
+            _nameText.text = _friend.Name;
             RefreshCount();
             RefreshChatChrome();
             ApplySkin();
-            RefreshPresenceVisual();
         }
 
         public void SetPresenceSprites(Sprite idle, Sprite active, bool takeOwnership = false)
@@ -345,7 +318,7 @@ namespace CrazyChat.Overlay
             _presenceB = null;
             _presenceMode = false;
             _presenceActive = false;
-            ApplySteamAvatarOnly();
+            ApplyAvatar();
         }
 
         public void SetPresenceActive(bool active)
@@ -380,28 +353,22 @@ namespace CrazyChat.Overlay
             _avatar.color = Color.white;
         }
 
-        void ApplySteamAvatarOnly()
+        void ApplyAvatar()
         {
             if (_friend == null || _avatar == null)
             {
                 return;
             }
 
-            if (_runtimeSprite != null)
+            _runtimeSprite = OverlaySprites.UpdateAvatarSprite(_runtimeSprite, _friend.Avatar);
+            if (_presenceMode)
             {
-                Destroy(_runtimeSprite);
-                _runtimeSprite = null;
+                RefreshPresenceVisual();
+                return;
             }
 
-            if (_friend.Avatar != null)
+            if (_runtimeSprite != null)
             {
-                _runtimeSprite = Sprite.Create(
-                    _friend.Avatar,
-                    new Rect(0, 0, _friend.Avatar.width, _friend.Avatar.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f,
-                    0,
-                    SpriteMeshType.FullRect);
                 _avatar.sprite = _runtimeSprite;
                 _avatar.color = Color.white;
             }
@@ -741,6 +708,7 @@ namespace CrazyChat.Overlay
 
         void OnDestroy()
         {
+            ReleaseOwnedPresence();
             if (_runtimeSprite != null)
             {
                 Destroy(_runtimeSprite);

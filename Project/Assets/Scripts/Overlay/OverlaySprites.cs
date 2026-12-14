@@ -166,6 +166,20 @@ namespace CrazyChat.Overlay
             }
         }
 
+        // 头像纹理由 PlayingFriendsService 管理，桌面和麻袋条目只持有各自的 Sprite。
+        internal static Sprite UpdateAvatarSprite(Sprite current, Texture2D texture)
+        {
+            if (current != null)
+            {
+                if (texture != null && current.texture == texture) return current;
+                Object.Destroy(current);
+            }
+
+            if (texture == null) return null;
+            return Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height),
+                new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
+        }
+
         public static Texture2D CreateSolidAvatar(Color color, string initials)
         {
             const int size = 128;

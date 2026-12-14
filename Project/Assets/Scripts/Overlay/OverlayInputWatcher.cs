@@ -13,15 +13,14 @@ namespace CrazyChat.Overlay
         public event Action<int> InputDown;
         public event Action<bool> PresenceChanged;
         public event Action DoubleControl;
-        public event Action NavigateLeft;
-        public event Action NavigateRight;
+        public event Action<int> Navigate;
         public event Action Confirm;
         public event Action Cancel;
 
         readonly bool[] _down = new bool[256];
         readonly bool[] _eligible = new bool[256];
         OverlayConfig _config;
-        float _lastCtrl;
+        float _lastCtrl = float.NegativeInfinity;
         bool _anyDown;
         bool _pollInitialized;
 
@@ -212,11 +211,11 @@ namespace CrazyChat.Overlay
 
             if (vk == 0x25)
             {
-                NavigateLeft?.Invoke();
+                Navigate?.Invoke(-1);
             }
             else if (vk == 0x27)
             {
-                NavigateRight?.Invoke();
+                Navigate?.Invoke(1);
             }
             else if (vk == 0x0D)
             {
@@ -243,12 +242,12 @@ namespace CrazyChat.Overlay
 
             if (Input.GetKeyDown(KeyCode.LeftArrow))
             {
-                NavigateLeft?.Invoke();
+                Navigate?.Invoke(-1);
             }
 
             if (Input.GetKeyDown(KeyCode.RightArrow))
             {
-                NavigateRight?.Invoke();
+                Navigate?.Invoke(1);
             }
 
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))

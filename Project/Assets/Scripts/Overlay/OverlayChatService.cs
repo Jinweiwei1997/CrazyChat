@@ -34,9 +34,24 @@ namespace CrazyChat.Overlay
         Callback<SteamNetworkingMessagesSessionRequest_t> _sessionCallback;
 #endif
 
+        internal void Initialize(OverlayConfig config)
+        {
+            var store = new OverlayChatStore();
+            store.SetMaxPerFriend(config.maxMessagesPerFriend);
+            store.SetMaxStored(config.maxStoredChatMessages);
+            store.SetMaxImageBytes(config.maxChatImageMB * 1024L * 1024L);
+            store.Load();
+            Bind(store);
+        }
+
         public void Bind(OverlayChatStore store)
         {
             Store = store;
+        }
+
+        internal void SimulateIncoming(ulong friendId)
+        {
+            Store.Add(friendId, UnityEngine.Random.Range(0, int.MaxValue).ToString(), false, friendId);
         }
 
         void OnEnable()

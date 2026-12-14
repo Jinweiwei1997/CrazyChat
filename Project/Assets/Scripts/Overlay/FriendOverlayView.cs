@@ -24,7 +24,6 @@ namespace CrazyChat.Overlay
         OverlayTodoUi _todoUi;
         OverlayInteractService _interact;
         OverlayInteractUi _interactUi;
-        OverlayInteractFx _interactFx;
         OverlayFishingController _fishing;
         OverlayInputPopFx _inputPop;
         OverlayAvatarPresence _avatarPresence;
@@ -36,7 +35,6 @@ namespace CrazyChat.Overlay
         Text _hint;
         string _friendHint;
         float _nextStatsSave;
-        float _nextTapSend;
         readonly Dictionary<ulong, FriendAvatarChip> _chips = new Dictionary<ulong, FriendAvatarChip>();
         readonly List<PlayingFriend> _bagged = new List<PlayingFriend>();
         readonly List<ulong> _targets = new List<ulong>();
@@ -128,31 +126,28 @@ namespace CrazyChat.Overlay
             _settingsUi = OverlaySettingsUi.Create(_chromeLayer, _modalLayer, this);
             _todoUi = OverlayTodoUi.Create(_windowLayer, _chromeLayer, this);
 
-            _chatStore = new OverlayChatStore();
-            _chatStore.SetMaxPerFriend(Config.maxMessagesPerFriend);
-            _chatStore.SetMaxStored(Config.maxStoredChatMessages);
-            _chatStore.SetMaxImageBytes(Config.maxChatImageMB * 1024L * 1024L);
-            _chatStore.Load();
-            _chatStore.Changed += RefreshChatPreviews;
             _chat = gameObject.AddComponent<OverlayChatService>();
-            _chat.Bind(_chatStore);
+            _chat.Initialize(Config);
+            _chatStore = _chat.Store;
+            _chatStore.Changed += RefreshChatPreviews;
             _chatUi = OverlayChatUi.Create(_windowLayer, this, _chat);
+
+            _stats = new OverlayTapStats();
+            _stats.Load();
+            _stats.CountChanged += OnTapCountChanged;
             _interact = gameObject.AddComponent<OverlayInteractService>();
+            _interact.Bind(_service, _stats, OverlayInteractFx.Create(fxLayer, Config, Settings));
             _interact.Received += OnInteractReceived;
-            _interactFx = OverlayInteractFx.Create(fxLayer, Config, Settings);
-            _interactUi = OverlayInteractUi.Create(_chromeLayer, _windowLayer, this, _interact, _interactFx);
+            _interactUi = OverlayInteractUi.Create(_chromeLayer, _windowLayer, this, _interact);
             _fishing = OverlayFishingController.Create(this, _interact, _chromeLayer, _windowLayer, underFriendLayer);
             _interactUi.BindFishing(_fishing);
             _inputPop = OverlayInputPopFx.Create(_chromeLayer, Config);
 
-            _stats = new OverlayTapStats();
-            _stats.Load();
             _input = gameObject.AddComponent<OverlayInputWatcher>();
             _input.Tapped += OnTapped;
             _input.InputDown += OnInputDown;
             _input.DoubleControl += OnDoubleControl;
-            _input.NavigateLeft += () => StepTarget(-1);
-            _input.NavigateRight += () => StepTarget(1);
+            _input.Navigate += StepTarget;
             _input.Confirm += OnConfirmTarget;
             _input.Cancel += OnCancel;
 
@@ -171,6 +166,7 @@ namespace CrazyChat.Overlay
 
         public void CloseTransientPanels()
         {
+            StopTargeting();
             _todoUi?.Hide();
             _chatUi?.Hide();
             _settingsUi?.Hide();
@@ -261,17 +257,7 @@ namespace CrazyChat.Overlay
 
         public void NotifyMoved(FriendAvatarChip chip)
         {
-            if (chip == null || chip.IsLocal)
-            {
-                if (chip != null)
-                {
-                    _store.SetPixel(chip.SteamId, chip.LayoutPosition);
-                    _store.Save();
-                }
-
-                return;
-            }
-
+            if (chip == null) return;
             _store.SetPixel(chip.SteamId, chip.LayoutPosition);
             _store.Save();
         }
@@ -395,7 +381,14 @@ namespace CrazyChat.Overlay
                 _input.Tapped -= OnTapped;
                 _input.InputDown -= OnInputDown;
                 _input.DoubleControl -= OnDoubleControl;
+                _input.Navigate -= StepTarget;
+                _input.Confirm -= OnConfirmTarget;
                 _input.Cancel -= OnCancel;
+            }
+
+            if (_stats != null)
+            {
+                _stats.CountChanged -= OnTapCountChanged;
             }
 
             if (_chatStore != null)
@@ -438,27 +431,7 @@ namespace CrazyChat.Overlay
         /// </summary>
         public void VisitPlayingFriends(Action<ulong> visit)
         {
-            if (visit == null || _service == null)
-            {
-                return;
-            }
-
-            var friends = _service.Friends;
-            for (var i = 0; i < friends.Count; i++)
-            {
-                var friend = friends[i];
-                if (friend == null || friend.IsLocal || friend.SteamId == 0)
-                {
-                    continue;
-                }
-
-                if (PlayingFriendsService.IsTestFriend(friend.SteamId))
-                {
-                    continue;
-                }
-
-                visit(friend.SteamId);
-            }
+            if (visit != null) _service?.VisitPlayingFriends(visit);
         }
 
         void OnInteractReceived(ulong fromId, string actionId)
@@ -481,60 +454,16 @@ namespace CrazyChat.Overlay
 
             if (OverlayTapSync.IsTap(actionId))
             {
-                PlayInputIcon(fromChip);
+                _inputPop?.PlayFor(fromChip, _settings);
                 return;
             }
 
-            if (LocalChip == null || !OverlayInteractCatalog.TryGet(actionId, out var action))
-            {
-                return;
-            }
-
-            action.Play(_interactFx, fromChip.FollowPosition, LocalChip.FollowPosition);
-        }
-
-        public void RefreshLocalTapCount()
-        {
-            if (_stats == null)
-            {
-                return;
-            }
-
-            LocalChip?.SetTapCount(_stats.Count);
-        }
-
-        public int GetInteractCost(string actionId)
-        {
-            return Config != null ? Config.GetInteractCost(actionId) : 0;
-        }
-
-        public bool CanAffordInteract(string actionId)
-        {
-            var cost = GetInteractCost(actionId);
-            return cost <= 0 || (_stats != null && _stats.Count >= cost);
-        }
-
-        public void ApplyInteractCost(string actionId)
-        {
-            var cost = GetInteractCost(actionId);
-            if (_stats == null || cost <= 0)
-            {
-                return;
-            }
-
-            _stats.Add(-cost);
-            LocalChip?.SetTapCount(_stats.Count);
+            _interact.PlayRemote(actionId, fromChip, LocalChip);
         }
 
         public void SimulateIncomingChat(ulong friendId)
         {
-            if (_chatStore == null || !IsPresent(friendId))
-            {
-                return;
-            }
-
-            var text = UnityEngine.Random.Range(0, int.MaxValue).ToString();
-            _chatStore.Add(friendId, text, false, friendId);
+            if (IsPresent(friendId)) _chat?.SimulateIncoming(friendId);
         }
 
         public bool IsAvatarFishing(ulong steamId)
@@ -550,7 +479,7 @@ namespace CrazyChat.Overlay
 
         public void OpenChat(ulong friendId)
         {
-            if (!IsPresent(friendId))
+            if ((_stealth != null && _stealth.BlocksShortcuts) || !IsPresent(friendId))
             {
                 return;
             }
@@ -675,8 +604,8 @@ namespace CrazyChat.Overlay
             {
                 if (_chips.TryGetValue(friendId, out var chip) && chip != null)
                     RefreshChatPreview(friendId, chip);
-                else if (IsPresent(friendId))
-                    RefreshBag();
+                else
+                    _bag?.RefreshChatPreview(friendId, _chatStore);
                 return;
             }
 
@@ -713,15 +642,12 @@ namespace CrazyChat.Overlay
             _bag?.Refresh(_bagged, _chatStore, hasDesktopFriends || _bagged.Count > 0);
         }
 
+        void OnTapCountChanged(long count) => LocalChip?.SetTapCount(count);
+
         void OnTapped()
         {
             _stats.Add(1);
-            if (LocalChip != null)
-            {
-                LocalChip.SetTapCount(_stats.Count);
-            }
-
-            BroadcastTap();
+            if (_settings.ShowInputIcons) _interact.BroadcastTap();
         }
 
         void OnInputDown(int vk)
@@ -733,52 +659,7 @@ namespace CrazyChat.Overlay
                 CloseTransientPanels();
             }
 
-            PlayInputIcon(LocalChip, vk);
-        }
-
-        void PlayInputIcon(FriendAvatarChip chip, int localVk = 0)
-        {
-            if (_settings == null || !_settings.ShowInputIcons || chip == null || _inputPop == null)
-            {
-                return;
-            }
-
-            var icon = chip.IsLocal ? OverlayInputIcons.Get(localVk) : OverlayInputIcons.GetRandom();
-            if (icon == null)
-            {
-                return;
-            }
-
-            var scale = _settings.Scale;
-            var origin = chip.FollowPosition + new Vector2(
-                ChipSize * 0.44f * scale,
-                (ChipSize * 0.5f + 4f) * scale);
-            _inputPop.Play(origin, icon, OverlaySkin.InputIconColor(_settings.SettingsTheme), scale);
-        }
-
-        void BroadcastTap()
-        {
-            if (_settings == null || !_settings.ShowInputIcons || _interact == null || _service == null)
-            {
-                return;
-            }
-
-            var cooldown = Config != null ? Mathf.Max(0.05f, Config.interactCooldown) : 0.1f;
-            if (Time.unscaledTime < _nextTapSend)
-            {
-                return;
-            }
-
-            var sent = false;
-            VisitPlayingFriends(id =>
-            {
-                _interact.Send(id, OverlayTapSync.Payload);
-                sent = true;
-            });
-            if (sent)
-            {
-                _nextTapSend = Time.unscaledTime + cooldown;
-            }
+            _inputPop?.PlayFor(LocalChip, _settings, vk);
         }
 
         void OnCancel()
@@ -793,32 +674,29 @@ namespace CrazyChat.Overlay
                 _todoUi.Hide();
                 return;
             }
-            // Dialog Esc has highest priority even when another app is foreground
-            // (GetAsyncKeyState still sees the key; OS may also deliver it to that app unless we stole focus).
-            if (_chatUi != null && _chatUi.IsOpen)
-            {
-                _chatUi.Hide();
-                return;
-            }
-
             if (_settingsUi != null && _settingsUi.IsOpen)
             {
                 _settingsUi.Hide();
                 return;
             }
 
-            StopTargeting();
+            if (_targeting && (_chatUi == null || !_chatUi.ViewerOpen)) StopTargeting();
+            else if (_chatUi != null && _chatUi.IsOpen) _chatUi.Cancel();
         }
 
-        bool IsTyping()
+        bool CanTargetFriends()
         {
+            if (_stealth != null && _stealth.BlocksShortcuts) return false;
+            if (_settingsUi != null && _settingsUi.IsOpen) return false;
+            if (_todoUi != null && (_todoUi.IsOpen || _todoUi.IsEditingCheckin)) return false;
+            if (_chatUi != null && _chatUi.ViewerOpen) return false;
             var selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
-            return selected != null && selected.GetComponent<InputField>() != null;
+            return selected == null || selected.GetComponent<InputField>() == null;
         }
 
         void OnDoubleControl()
         {
-            if (IsTyping())
+            if (!CanTargetFriends())
             {
                 return;
             }
@@ -836,18 +714,12 @@ namespace CrazyChat.Overlay
 
         void StepTarget(int delta)
         {
-            if (!_targeting || IsTyping())
+            if (!_targeting || !CanTargetFriends())
             {
                 return;
             }
 
-            RebuildTargetList();
-            if (_targets.Count == 0)
-            {
-                StopTargeting();
-                return;
-            }
-
+            // 进入选择和桌面好友变化时已重建列表，方向键只按当前位置排序。
             _targets.Sort((a, b) =>
             {
                 var pa = _chips[a].LayoutPosition;
@@ -871,7 +743,7 @@ namespace CrazyChat.Overlay
 
         void OnConfirmTarget()
         {
-            if (!_targeting || _targetId == 0 || IsTyping())
+            if (!_targeting || _targetId == 0 || !CanTargetFriends())
             {
                 return;
             }
@@ -890,7 +762,7 @@ namespace CrazyChat.Overlay
             _chatUi?.OpenFromKeyboard(id);
         }
 
-        void StopTargeting()
+        internal void StopTargeting()
         {
             if (!_targeting)
             {
@@ -918,20 +790,9 @@ namespace CrazyChat.Overlay
 
         int CompareTargetPriority(ulong a, ulong b)
         {
-            var ta = _chatStore != null ? LatestTime(a) : 0;
-            var tb = _chatStore != null ? LatestTime(b) : 0;
-            if (ta != tb)
-            {
-                return tb.CompareTo(ta);
-            }
-
-            return a.CompareTo(b);
-        }
-
-        long LatestTime(ulong friendId)
-        {
-            var latest = _chatStore.GetLatest(friendId);
-            return latest != null ? latest.time : 0;
+            var ta = _chatStore?.GetLatest(a)?.time ?? 0;
+            var tb = _chatStore?.GetLatest(b)?.time ?? 0;
+            return ta != tb ? tb.CompareTo(ta) : a.CompareTo(b);
         }
 
         void Update()
@@ -973,7 +834,7 @@ namespace CrazyChat.Overlay
                     }
 
                     chip.SetLayoutPosition(Clamp(localPos));
-                    _avatarPresence?.RefreshChip(chip);
+                    _avatarPresence?.ApplyLocalChip();
                     continue;
                 }
 
@@ -990,10 +851,9 @@ namespace CrazyChat.Overlay
                         chip.SetLayoutPosition(Clamp(pos));
                     }
 
-                    _avatarPresence?.OnDesktopFriendAdded(friend.SteamId);
-                    _avatarPresence?.RefreshChip(chip);
                     if (!wasOnDesk)
                     {
+                        _avatarPresence?.OnDesktopFriendAdded(friend.SteamId);
                         _fishing?.OnDesktopFriendAdded(friend.SteamId);
                     }
                 }
@@ -1027,6 +887,7 @@ namespace CrazyChat.Overlay
                 }
 
                 _chips.Remove(stale[i]);
+                _avatarPresence?.OnDesktopFriendRemoved(stale[i]);
                 _fishing?.NotifyChipOnDesk(stale[i], false);
             }
 

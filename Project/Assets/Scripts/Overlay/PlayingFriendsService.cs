@@ -37,7 +37,9 @@ namespace CrazyChat.Overlay
         bool _testMode;
 
         readonly List<PlayingFriend> _visible = new List<PlayingFriend>(8);
-        readonly Dictionary<ulong, Texture2D> _avatars = new Dictionary<ulong, Texture2D>();
+        readonly List<PlayingFriend> _collected = new List<PlayingFriend>(8);
+        readonly Dictionary<ulong, (int ImageId, Texture2D Texture)> _avatars =
+            new Dictionary<ulong, (int, Texture2D)>();
 
 #if !DISABLESTEAMWORKS
         const string RunningStatus = "Running CrazyChat";
@@ -75,9 +77,9 @@ namespace CrazyChat.Overlay
         {
             foreach (var pair in _avatars)
             {
-                if (pair.Value != null)
+                if (pair.Value.Texture != null)
                 {
-                    Destroy(pair.Value);
+                    Destroy(pair.Value.Texture);
                 }
             }
 
@@ -117,6 +119,19 @@ namespace CrazyChat.Overlay
 #endif
         }
 
+        // 通道 2 的在线接收者包含麻袋里的好友，排除自己和测试帐号。
+        internal bool VisitPlayingFriends(Action<ulong> visit)
+        {
+            var any = false;
+            foreach (var friend in _visible)
+            {
+                if (friend.IsLocal || friend.SteamId == 0 || IsTestFriend(friend.SteamId)) continue;
+                visit(friend.SteamId);
+                any = true;
+            }
+            return any;
+        }
+
         public string GetName(ulong steamId)
         {
             for (var i = 0; i < _visible.Count; i++)
@@ -140,15 +155,16 @@ namespace CrazyChat.Overlay
             return "好友";
         }
 
-        public void Refresh()
+        public void Refresh() => RefreshFriends(0);
+
+        void RefreshFriends(ulong changedId)
         {
-            var before = Snapshot();
-            _visible.Clear();
+            _collected.Clear();
 
 #if !DISABLESTEAMWORKS
             if (OverlayCloudFiles.IsCurrentAccount)
             {
-                CollectSteamFriends();
+                CollectSteamFriends(changedId);
             }
             else
 #endif
@@ -161,21 +177,21 @@ namespace CrazyChat.Overlay
                 CollectTestFriends();
             }
 
-            if (before != Snapshot())
-            {
-                Changed?.Invoke();
-            }
+            if (!HasChanges()) return;
+            _visible.Clear();
+            _visible.AddRange(_collected);
+            Changed?.Invoke();
         }
 
 #if !DISABLESTEAMWORKS
-        void CollectSteamFriends()
+        void CollectSteamFriends(ulong changedId)
         {
             var localId = SteamUser.GetSteamID();
-            AddFriend(localId, SteamFriends.GetPersonaName(), true);
+            AddFriend(localId, SteamFriends.GetPersonaName(), true, changedId);
 
             var maxCollect = Config != null ? Config.maxCollectFriends : 64;
             var count = SteamFriends.GetFriendCount(EFriendFlags.k_EFriendFlagImmediate);
-            for (var i = 0; i < count && _visible.Count < maxCollect; i++)
+            for (var i = 0; i < count && _collected.Count < maxCollect; i++)
             {
                 var id = SteamFriends.GetFriendByIndex(i, EFriendFlags.k_EFriendFlagImmediate);
                 if (id == localId)
@@ -195,17 +211,29 @@ namespace CrazyChat.Overlay
                 }
 
                 SteamFriends.RequestUserInformation(id, false);
-                AddFriend(id, SteamFriends.GetFriendPersonaName(id), false);
+                AddFriend(id, SteamFriends.GetFriendPersonaName(id), false, changedId);
             }
         }
 
-        void AddFriend(CSteamID id, string name, bool isLocal)
+        void AddFriend(CSteamID id, string name, bool isLocal, ulong changedId)
         {
             var key = id.m_SteamID;
-            _visible.Add(new PlayingFriend
+            name = string.IsNullOrEmpty(name) ? "好友" : name;
+            // Steam 事件带有目标 ID。顺序和资料都没变的其他好友无需重复查询头像。
+            if (changedId != 0 && key != changedId && _collected.Count < _visible.Count)
+            {
+                var current = _visible[_collected.Count];
+                if (current.SteamId == key && current.Name == name && current.IsLocal == isLocal)
+                {
+                    _collected.Add(current);
+                    return;
+                }
+            }
+
+            _collected.Add(new PlayingFriend
             {
                 SteamId = key,
-                Name = string.IsNullOrEmpty(name) ? "好友" : name,
+                Name = name,
                 Avatar = GetOrLoadAvatar(id),
                 IsLocal = isLocal
             });
@@ -214,26 +242,26 @@ namespace CrazyChat.Overlay
         Texture2D GetOrLoadAvatar(CSteamID id)
         {
             var key = id.m_SteamID;
-            if (_avatars.TryGetValue(key, out var cached) && cached != null)
-            {
-                return cached;
-            }
-
+            _avatars.TryGetValue(key, out var cached);
             var imageId = SteamFriends.GetLargeFriendAvatar(id);
-            if (imageId <= 0)
+            // -1 表示新头像还在下载，等加载回调再替换；0 表示已清除头像。
+            if (imageId < 0 || imageId == cached.ImageId) return cached.Texture;
+            if (imageId == 0)
             {
+                _avatars.Remove(key);
+                Destroy(cached.Texture);
                 return null;
             }
 
             if (!SteamUtils.GetImageSize(imageId, out var width, out var height) || width == 0 || height == 0)
             {
-                return null;
+                return cached.Texture;
             }
 
             var buffer = new byte[width * height * 4];
             if (!SteamUtils.GetImageRGBA(imageId, buffer, buffer.Length))
             {
-                return null;
+                return cached.Texture;
             }
 
             FlipVertical(buffer, (int)width, (int)height);
@@ -246,12 +274,8 @@ namespace CrazyChat.Overlay
             tex.LoadRawTextureData(buffer);
             tex.Apply(false, false);
 
-            if (_avatars.TryGetValue(key, out var old) && old != null)
-            {
-                Destroy(old);
-            }
-
-            _avatars[key] = tex;
+            _avatars[key] = (imageId, tex);
+            if (cached.Texture != null) Destroy(cached.Texture);
             return tex;
         }
 
@@ -277,19 +301,18 @@ namespace CrazyChat.Overlay
                                       EPersonaChange.k_EPersonaChangeName |
                                       EPersonaChange.k_EPersonaChangeAvatar)) != 0)
             {
-                Refresh();
+                RefreshFriends(ev.m_ulSteamID);
             }
         }
 
         void OnAvatarLoaded(AvatarImageLoaded_t ev)
         {
-            _avatars.Remove(ev.m_steamID.m_SteamID);
-            Refresh();
+            RefreshFriends(ev.m_steamID.m_SteamID);
         }
 
         void OnRichPresenceUpdate(FriendRichPresenceUpdate_t ev)
         {
-            if (ev.m_nAppID == SteamUtils.GetAppID()) Refresh();
+            if (ev.m_nAppID == SteamUtils.GetAppID()) RefreshFriends(ev.m_steamIDFriend.m_SteamID);
         }
 #endif
 
@@ -300,7 +323,7 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            _visible.Add(new PlayingFriend
+            _collected.Add(new PlayingFriend
             {
                 SteamId = 1,
                 Name = "你",
@@ -311,21 +334,21 @@ namespace CrazyChat.Overlay
 
         void CollectTestFriends()
         {
-            _visible.Add(new PlayingFriend
+            _collected.Add(new PlayingFriend
             {
                 SteamId = TestFriendId1,
                 Name = "测试好友 1",
                 Avatar = Placeholder(TestFriendId1, new Color(0.95f, 0.55f, 0.35f)),
                 IsLocal = false
             });
-            _visible.Add(new PlayingFriend
+            _collected.Add(new PlayingFriend
             {
                 SteamId = TestFriendId2,
                 Name = "测试好友 2",
                 Avatar = Placeholder(TestFriendId2, new Color(0.45f, 0.78f, 0.55f)),
                 IsLocal = false
             });
-            _visible.Add(new PlayingFriend
+            _collected.Add(new PlayingFriend
             {
                 SteamId = TestFriendId3,
                 Name = "测试好友 3",
@@ -336,26 +359,28 @@ namespace CrazyChat.Overlay
 
         Texture2D Placeholder(ulong id, Color color)
         {
-            if (_avatars.TryGetValue(id, out var cached) && cached != null)
+            if (_avatars.TryGetValue(id, out var cached) && cached.Texture != null)
             {
-                return cached;
+                return cached.Texture;
             }
 
             var tex = OverlaySprites.CreateSolidAvatar(color, id.ToString());
-            _avatars[id] = tex;
+            _avatars[id] = (0, tex);
             return tex;
         }
 
-        string Snapshot()
+        bool HasChanges()
         {
-            var parts = new string[_visible.Count];
+            if (_visible.Count != _collected.Count) return true;
             for (var i = 0; i < _visible.Count; i++)
             {
-                var f = _visible[i];
-                parts[i] = f.SteamId + ":" + f.Name + ":" + (f.Avatar != null);
+                var current = _visible[i];
+                var next = _collected[i];
+                if (current.SteamId != next.SteamId || current.Name != next.Name ||
+                    current.IsLocal != next.IsLocal || current.Avatar != next.Avatar) return true;
             }
 
-            return string.Join("|", parts);
+            return false;
         }
     }
 }

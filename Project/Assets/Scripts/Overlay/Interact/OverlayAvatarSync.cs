@@ -15,6 +15,39 @@ namespace CrazyChat.Overlay.Interact
         public const string ChunkPrefix = "ab|c|";
         public const int ChunkChars = 12000;
 
+        // 每位好友只组装一个版本。两个槽位都收齐之前，旧形象继续显示。
+        internal sealed class IncomingPair
+        {
+            public readonly int Version;
+            public readonly bool Announced;
+            readonly Dictionary<int, string> _a = new Dictionary<int, string>();
+            readonly Dictionary<int, string> _b = new Dictionary<int, string>();
+            int _totalA;
+            int _totalB;
+
+            public IncomingPair(int version, bool announced = false)
+            {
+                Version = version;
+                Announced = announced;
+            }
+
+            public bool Complete => _totalA > 0 && _totalB > 0 && _a.Count == _totalA && _b.Count == _totalB;
+
+            public void Add(char slot, int index, int total, string piece)
+            {
+                var map = slot == 'A' ? _a : _b;
+                if (slot == 'A') _totalA = total;
+                else _totalB = total;
+                map[index] = piece;
+            }
+
+            public bool TryAssemblePair(out byte[] a, out byte[] b)
+            {
+                b = null;
+                return TryAssemble(_a, _totalA, out a) && TryAssemble(_b, _totalB, out b);
+            }
+        }
+
         public static string EncodePresence(bool active)
         {
             return PresencePrefix + (active ? "1" : "0");
@@ -105,12 +138,12 @@ namespace CrazyChat.Overlay.Interact
 
             var raw = actionId.Substring(ChunkPrefix.Length);
             var parts = raw.Split(new[] { '|' }, 5);
-            if (parts.Length < 5 || parts[0].Length == 0)
+            if (parts.Length < 5 || parts[0].Length != 1)
             {
                 return false;
             }
 
-            slot = parts[0][0];
+            slot = char.ToUpperInvariant(parts[0][0]);
             if (!int.TryParse(parts[1], out version) || !int.TryParse(parts[2], out index) ||
                 !int.TryParse(parts[3], out total))
             {
@@ -118,7 +151,8 @@ namespace CrazyChat.Overlay.Interact
             }
 
             b64Piece = parts[4];
-            return total > 0 && index >= 0 && index < total;
+            return (slot == 'A' || slot == 'B') && version > 0 && index >= 0 && index < total &&
+                   b64Piece.Length > 0 && b64Piece.Length <= ChunkChars;
         }
 
         public static bool TryAssemble(Dictionary<int, string> parts, int total, out byte[] png)

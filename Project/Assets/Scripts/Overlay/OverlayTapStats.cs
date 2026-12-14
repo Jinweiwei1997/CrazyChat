@@ -8,6 +8,7 @@ namespace CrazyChat.Overlay
         const string FileName = "overlay_stats.json";
 
         public long Count { get; private set; }
+        internal event Action<long> CountChanged;
 
         bool _dirty;
 
@@ -38,6 +39,15 @@ namespace CrazyChat.Overlay
 
             Count = next;
             _dirty = true;
+            CountChanged?.Invoke(Count);
+        }
+
+        internal bool TrySpend(int cost)
+        {
+            if (cost <= 0) return true;
+            if (Count < cost) return false;
+            Add(-cost);
+            return true;
         }
 
         public void SaveIfDirty()

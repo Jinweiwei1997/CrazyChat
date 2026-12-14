@@ -309,7 +309,6 @@ namespace CrazyChat.Overlay.Fishing
             {
                 _view.Stats.Add(points);
                 _view.Stats.SaveIfDirty();
-                _view.RefreshLocalTapCount();
             }
 
             yield return _visuals.PlayReward(fish, points, reward);

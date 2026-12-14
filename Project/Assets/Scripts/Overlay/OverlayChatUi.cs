@@ -184,6 +184,11 @@ namespace CrazyChat.Overlay
                 _input.onEndEdit.AddListener(OnEndEdit);
                 _input.onValueChanged.RemoveAllListeners();
                 _input.onValueChanged.AddListener(OnComposerValueChanged);
+
+                // 回到输入框就结束选人，避免 Esc 同时取消选人和回退输入内容。
+                var selected = new EventTrigger.Entry { eventID = EventTriggerType.Select };
+                selected.callback.AddListener(_ => _view.StopTargeting());
+                _input.gameObject.AddComponent<EventTrigger>().triggers.Add(selected);
             }
 
             ApplyFonts();
@@ -1180,15 +1185,13 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.Escape))
-            {
-                // 大图层打开时 Esc 只关大图层，不关聊天。
-                if (ViewerOpen) CloseViewer(true);
-                else Hide();
-                return;
-            }
-
             if (HasKeyboardFocus && !ViewerOpen && IsPasteChord()) TryPasteImage();
+        }
+
+        internal void Cancel()
+        {
+            if (ViewerOpen) CloseViewer(true);
+            else Hide();
         }
 
         static bool IsPasteChord()
@@ -1280,7 +1283,7 @@ namespace CrazyChat.Overlay
             _imageStrip.sizeDelta = new Vector2(-WindowInset * 2f, ImageStripHeight);
         }
 
-        bool ViewerOpen => _imageViewer != null && _imageViewer.activeSelf;
+        internal bool ViewerOpen => _imageViewer != null && _imageViewer.activeSelf;
 
         void OpenViewer(OverlayChatMessage msg)
         {
@@ -1289,7 +1292,7 @@ namespace CrazyChat.Overlay
             if (texture == null) return;
 
             // 先让输入框正常失焦：这样 Esc 只关大图层，不会触发输入框的取消并还原文字。
-            if (_input != null) _input.DeactivateInputField();
+            ReleaseInputFocus();
 
             var area = ((RectTransform)transform).rect.size;
             var fit = Mathf.Min(1f, area.x * ViewerFill / texture.width, area.y * ViewerFill / texture.height);

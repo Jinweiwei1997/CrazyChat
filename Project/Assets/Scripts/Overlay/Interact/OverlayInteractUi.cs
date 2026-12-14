@@ -19,7 +19,6 @@ namespace CrazyChat.Overlay.Interact
 
         FriendOverlayView _view;
         OverlayInteractService _service;
-        OverlayInteractFx _fx;
         OverlayFishingController _fishing;
         RectTransform _root;
         GameObject _ring;
@@ -29,7 +28,6 @@ namespace CrazyChat.Overlay.Interact
         OverlayInteractPicker _picker;
         int _hoverSlot = -1;
         ulong _openFor;
-        float _nextUse;
         bool _hoverChip;
         bool _hoverRing;
         float _hideAt = -1f;
@@ -41,15 +39,13 @@ namespace CrazyChat.Overlay.Interact
             Transform chrome,
             Transform windows,
             FriendOverlayView view,
-            OverlayInteractService service,
-            OverlayInteractFx fx)
+            OverlayInteractService service)
         {
             var root = new GameObject("InteractUi", typeof(RectTransform));
             root.transform.SetParent(chrome, false);
             var ui = root.AddComponent<OverlayInteractUi>();
             ui._view = view;
             ui._service = service;
-            ui._fx = fx;
             ui.Build(windows != null ? windows : chrome);
             return ui;
         }
@@ -95,7 +91,7 @@ namespace CrazyChat.Overlay.Interact
             {
                 _picker = slot.gameObject.AddComponent<OverlayInteractPicker>();
                 _picker.Bind(parent, OverlayInteractCatalog.All, OnPickerChosen,
-                    a => _view.CanAffordInteract(a.Id), ScheduleHide);
+                    _service.CanAfford, ScheduleHide);
             }
             else
             {
@@ -406,22 +402,16 @@ namespace CrazyChat.Overlay.Interact
 
         void UseTestFriendFish()
         {
-            if (_fishing == null || _view == null || Time.unscaledTime < _nextUse) return;
-            var cooldown = _view.Config != null ? Mathf.Max(0f, _view.Config.interactCooldown) : 0.1f;
-            _nextUse = Time.unscaledTime + cooldown;
+            if (_fishing == null || !_service.TryBeginUse()) return;
             _fishing.ToggleTestFriend(_openFor);
             RefreshSlots();
         }
 
         void UseSelfSlot(int index)
         {
-            if (_fishing == null || _view == null || Time.unscaledTime < _nextUse)
-                return;
-
-            var cooldown = _view.Config != null ? Mathf.Max(0f, _view.Config.interactCooldown) : 0.1f;
-            if (index == SelfFishSlot)
+            if (_fishing == null || _view == null) return;
+            if (index == SelfFishSlot && _service.TryBeginUse())
             {
-                _nextUse = Time.unscaledTime + cooldown;
                 _fishing.ToggleLocal();
                 HideMenu();
                 return;
@@ -429,9 +419,8 @@ namespace CrazyChat.Overlay.Interact
 
             if (index == SelfQteSlot
                 && _view.Settings != null
-                && _view.Settings.TestMode)
+                && _view.Settings.TestMode && _service.TryBeginUse())
             {
-                _nextUse = Time.unscaledTime + cooldown;
                 _view.SimulateFishingQte();
                 HideMenu();
             }
@@ -439,28 +428,19 @@ namespace CrazyChat.Overlay.Interact
 
         void Use(IOverlayInteractAction action)
         {
-            if (action == null || _openFor == 0 || _view == null || Time.unscaledTime < _nextUse)
+            if (action == null || _openFor == 0 || _view == null)
                 return;
 
             if (!_view.TryGetChip(_openFor, out var target) || target == null || _view.LocalChip == null)
                 return;
 
-            var cooldown = _view.Config != null ? Mathf.Max(0f, _view.Config.interactCooldown) : 0.1f;
-            _nextUse = Time.unscaledTime + cooldown;
             if (action == OverlayInteractCatalog.TestMessage)
             {
-                _view.SimulateIncomingChat(_openFor);
+                if (_service.TryBeginUse()) _view.SimulateIncomingChat(_openFor);
                 return;
             }
 
-            if (!_view.CanAffordInteract(action.Id))
-                return;
-
-            action.Play(_fx, _view.LocalChip.FollowPosition, target.FollowPosition);
-            _view.ApplyInteractCost(action.Id);
-
-            if (_service != null)
-                _service.Send(_openFor, action.Id);
+            _service.Use(action, _view.LocalChip, target);
         }
 
         void PlaceRing(Vector2 avatarPos, float scale)

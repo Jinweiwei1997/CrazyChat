@@ -20,6 +20,7 @@ namespace CrazyChat.Overlay
         Text _toggleBadgeText;
         bool _collapsed;
         ulong _selectedId;
+        int _unreadTotal;
         readonly Dictionary<ulong, OverlayBagItem> _items = new Dictionary<ulong, OverlayBagItem>();
 
         public static OverlayBagUi Create(Transform canvas, FriendOverlayView view)
@@ -76,13 +77,9 @@ namespace CrazyChat.Overlay
         public void Refresh(IReadOnlyList<PlayingFriend> bagged, OverlayChatStore chat, bool showDropTarget)
         {
             var count = bagged != null ? bagged.Count : 0;
-            var show = count > 0 || showDropTarget;
-            gameObject.SetActive(show);
-            if (!show)
-            {
-                return;
-            }
+            gameObject.SetActive(count > 0 || showDropTarget);
 
+            _unreadTotal = 0;
             var seen = new HashSet<ulong>();
             for (var i = 0; i < count; i++)
             {
@@ -97,6 +94,7 @@ namespace CrazyChat.Overlay
                 var latest = chat != null ? chat.GetLatest(friend.SteamId) : null;
                 var unread = chat != null ? chat.GetUnread(friend.SteamId) : 0;
                 item.Bind(friend, latest != null ? latest.SummaryText() : "...", unread, i);
+                _unreadTotal += unread;
                 item.SetSelected(friend.SteamId == _selectedId);
             }
 
@@ -119,26 +117,31 @@ namespace CrazyChat.Overlay
                 _items.Remove(stale[i]);
             }
 
-            var unreadTotal = 0;
-            if (chat != null)
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    unreadTotal += chat.GetUnread(bagged[i].SteamId);
-                }
-            }
+            RefreshUnreadBadge();
+            ApplyFold(count);
+        }
 
-            var showBadge = unreadTotal > 0;
+        internal void RefreshChatPreview(ulong friendId, OverlayChatStore chat)
+        {
+            if (!_items.TryGetValue(friendId, out var item)) return;
+
+            var unread = chat.GetUnread(friendId);
+            _unreadTotal += unread - item.Unread;
+            item.SetChatPreview(chat.GetLatest(friendId)?.SummaryText(), unread);
+            RefreshUnreadBadge();
+        }
+
+        void RefreshUnreadBadge()
+        {
+            var showBadge = _unreadTotal > 0;
             if (_toggleBadge != null)
             {
                 _toggleBadge.gameObject.SetActive(showBadge);
                 if (showBadge && _toggleBadgeText != null && _view != null && _view.Config != null)
                 {
-                    _toggleBadgeText.text = _view.Config.FormatUnread(unreadTotal);
+                    _toggleBadgeText.text = _view.Config.FormatUnread(_unreadTotal);
                 }
             }
-
-            ApplyFold(count);
         }
 
         public void ExpandFor(ulong friendId)
@@ -257,6 +260,7 @@ namespace CrazyChat.Overlay
         float _ignoreClickUntil;
 
         public ulong SteamId => _friend != null ? _friend.SteamId : 0;
+        internal int Unread { get; private set; }
 
         public Vector2 FollowPosition
         {
@@ -282,6 +286,19 @@ namespace CrazyChat.Overlay
                 _name.text = friend != null ? friend.Name : string.Empty;
             }
 
+            // 从未激活的条目不会收到 OnDestroy，收起时新增的头像等首次展开再创建。
+            if (isActiveAndEnabled || _runtimeSprite != null) ApplyAvatar();
+            SetChatPreview(preview, unread);
+        }
+
+        void OnEnable()
+        {
+            if (_friend != null && _runtimeSprite == null) ApplyAvatar();
+        }
+
+        internal void SetChatPreview(string preview, int unread)
+        {
+            Unread = unread;
             if (_preview != null)
             {
                 _preview.text = string.IsNullOrEmpty(preview) ? "..." : preview;
@@ -298,8 +315,6 @@ namespace CrazyChat.Overlay
                         : unread.ToString();
                 }
             }
-
-            ApplyAvatar();
         }
 
         public void SetSelected(bool selected)
@@ -396,21 +411,9 @@ namespace CrazyChat.Overlay
 
         void ApplyAvatar()
         {
+            _runtimeSprite = OverlaySprites.UpdateAvatarSprite(_runtimeSprite, _friend?.Avatar);
             if (_runtimeSprite != null)
             {
-                Destroy(_runtimeSprite);
-                _runtimeSprite = null;
-            }
-
-            if (_friend != null && _friend.Avatar != null)
-            {
-                _runtimeSprite = Sprite.Create(
-                    _friend.Avatar,
-                    new Rect(0, 0, _friend.Avatar.width, _friend.Avatar.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f,
-                    0,
-                    SpriteMeshType.FullRect);
                 _avatar.sprite = _runtimeSprite;
                 _avatar.color = Color.white;
             }

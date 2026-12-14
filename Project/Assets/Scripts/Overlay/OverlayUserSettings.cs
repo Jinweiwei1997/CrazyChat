@@ -38,6 +38,8 @@ namespace CrazyChat.Overlay
         public bool ReduceTransparency { get; private set; } = true;
         public int TargetDisplayIndex { get; private set; }
         public int AvatarVersion { get; private set; }
+        // 清除时对外版本为 0，保留上次发出的版本，避免重新启用时与好友缓存撞号。
+        int _lastAvatarVersion;
         public const int AvatarPresetCount = 3;
         AvatarPreset[] _avatarPresets = new AvatarPreset[AvatarPresetCount];
 
@@ -101,7 +103,7 @@ namespace CrazyChat.Overlay
                     else OverlayAvatarCodec.DeleteQuiet(pathB);
                     return false;
                 }
-                AvatarVersion = Mathf.Max(1, AvatarVersion + 1);
+                AvatarVersion = ++_lastAvatarVersion;
                 Save();
                 return true;
             }
@@ -230,6 +232,7 @@ namespace CrazyChat.Overlay
             ReduceTransparency = data.reduceTransparency;
             TargetDisplayIndex = Mathf.Max(0, data.targetDisplayIndex);
             AvatarVersion = data.avatarVersion;
+            _lastAvatarVersion = Mathf.Max(data.lastAvatarVersion, AvatarVersion);
             _avatarPresets = new AvatarPreset[AvatarPresetCount];
             if (data.avatarPresets != null)
                 Array.Copy(data.avatarPresets, _avatarPresets, Math.Min(data.avatarPresets.Length, AvatarPresetCount));
@@ -271,6 +274,7 @@ namespace CrazyChat.Overlay
                 reduceTransparency = ReduceTransparency,
                 targetDisplayIndex = TargetDisplayIndex,
                 avatarVersion = AvatarVersion,
+                lastAvatarVersion = _lastAvatarVersion,
                 avatarPresets = _avatarPresets,
                 todos = Todos
             }, true);
@@ -350,14 +354,7 @@ namespace CrazyChat.Overlay
                 return false;
             }
 
-            if (AvatarFilesReady)
-            {
-                AvatarVersion = Mathf.Max(1, AvatarVersion + 1);
-            }
-            else
-            {
-                AvatarVersion = 0;
-            }
+            AvatarVersion = AvatarFilesReady ? ++_lastAvatarVersion : 0;
 
             return true;
         }
@@ -408,6 +405,7 @@ namespace CrazyChat.Overlay
             public bool reduceTransparency = true;
             public int targetDisplayIndex;
             public int avatarVersion;
+            public int lastAvatarVersion;
             public AvatarPreset[] avatarPresets;
             public List<TodoItem> todos = new List<TodoItem>();
         }

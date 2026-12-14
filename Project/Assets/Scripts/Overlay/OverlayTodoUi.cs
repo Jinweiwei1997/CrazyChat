@@ -302,8 +302,7 @@ namespace CrazyChat.Overlay
                     (RectTransform)_view.LocalChip.transform, Input.mousePosition))) Hide();
             if (IsEditingCheckin)
             {
-                if (Input.GetKeyDown(KeyCode.Escape)) CancelCheckinEdit();
-                else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) SaveCheckinEdit();
+                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) SaveCheckinEdit();
                 else if (Input.GetMouseButtonDown(0) &&
                     !RectTransformUtility.RectangleContainsScreenPoint(_checkEditor, Input.mousePosition) &&
                     !RectTransformUtility.RectangleContainsScreenPoint(_checkBar, Input.mousePosition)) CancelCheckinEdit();

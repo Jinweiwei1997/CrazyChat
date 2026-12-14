@@ -32,6 +32,7 @@ namespace CrazyChat.Overlay
         System.Action _hiddenChanged;
 
         public bool IsHidden => _phase == Phase.Hidden || _phase == Phase.Showing;
+        internal bool BlocksShortcuts => _phase != Phase.Visible;
 
         float HoldSeconds => _view != null && _view.Config != null
             ? Mathf.Max(0.1f, _view.Config.stealthHoldSeconds)

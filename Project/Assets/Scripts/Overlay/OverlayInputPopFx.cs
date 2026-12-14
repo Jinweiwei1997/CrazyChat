@@ -25,7 +25,17 @@ namespace CrazyChat.Overlay
             return fx;
         }
 
-        public void Play(Vector2 origin, Sprite icon, Color color, float scale = 1f)
+        internal void PlayFor(FriendAvatarChip chip, OverlayUserSettings settings, int localVk = 0)
+        {
+            if (chip == null || !settings.ShowInputIcons) return;
+            var icon = chip.IsLocal ? OverlayInputIcons.Get(localVk) : OverlayInputIcons.GetRandom();
+            var scale = settings.Scale;
+            var size = _config.chipSize;
+            var origin = chip.FollowPosition + new Vector2(size * 0.44f, size * 0.5f + 4f) * scale;
+            Play(origin, icon, OverlaySkin.InputIconColor(settings.SettingsTheme), scale);
+        }
+
+        void Play(Vector2 origin, Sprite icon, Color color, float scale)
         {
             if (icon == null)
             {

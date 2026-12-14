@@ -20,7 +20,6 @@ namespace CrazyChat.Overlay
         public static string CachePath(ulong steamId, bool isA)
         {
             var dir = OverlayCloudFiles.LocalPath("avatar_cache");
-            Directory.CreateDirectory(dir);
             return Path.Combine(dir, steamId + (isA ? "_a.png" : "_b.png"));
         }
 
@@ -77,7 +76,7 @@ namespace CrazyChat.Overlay
             return null;
         }
 
-        internal static bool IsValidPng(byte[] bytes)
+        static bool HasValidPngHeader(byte[] bytes)
         {
             // Check IHDR dimensions before allocating a decoder texture.
             if (bytes == null || bytes.Length < 33 || bytes.Length > MaxBytes ||
@@ -89,6 +88,12 @@ namespace CrazyChat.Overlay
                 var edge = (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
                 if (edge < 1 || edge > MaxEdge) return false;
             }
+            return true;
+        }
+
+        internal static bool IsValidPng(byte[] bytes)
+        {
+            if (!HasValidPngHeader(bytes)) return false;
             var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             try { return texture.LoadImage(bytes, true); }
             finally { UnityEngine.Object.Destroy(texture); }
@@ -108,7 +113,7 @@ namespace CrazyChat.Overlay
 
         public static Sprite LoadSprite(byte[] bytes)
         {
-            if (bytes == null || bytes.Length == 0) return null;
+            if (!HasValidPngHeader(bytes)) return null;
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             if (!tex.LoadImage(bytes))
             {
@@ -122,6 +127,21 @@ namespace CrazyChat.Overlay
                 SpriteMeshType.FullRect);
             sprite.hideFlags = HideFlags.HideAndDontSave;
             return sprite;
+        }
+
+        internal static bool TryCachePair(ulong id, byte[] a, byte[] b)
+        {
+            // 单文件写入已是原子替换。B 失败时恢复 A，避免下次上桌读到混合版本。
+            var pathA = CachePath(id, true);
+            var pathB = CachePath(id, false);
+            byte[] previous;
+            try { previous = File.Exists(pathA) ? File.ReadAllBytes(pathA) : null; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            if (!TryWrite(pathA, a)) return false;
+            if (TryWrite(pathB, b)) return true;
+            if (previous == null || !TryWrite(pathA, previous)) DeleteQuiet(pathA);
+            return false;
         }
 
         public static bool TryWrite(string path, byte[] png)
