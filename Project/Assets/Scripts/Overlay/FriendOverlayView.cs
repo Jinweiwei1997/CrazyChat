@@ -127,7 +127,6 @@ namespace CrazyChat.Overlay
                 _settings.ThemeIntensity);
             _settingsUi = OverlaySettingsUi.Create(_chromeLayer, _modalLayer, this);
             _todoUi = OverlayTodoUi.Create(_windowLayer, _chromeLayer, this);
-            _settingsUi?.BindTodos(_todoUi);
 
             _chatStore = new OverlayChatStore();
             _chatStore.SetMaxPerFriend(Config.maxMessagesPerFriend);
@@ -200,9 +199,6 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            OverlaySkin.ConfigureAppearance(
-                _settings.ThemeHue,
-                _settings.ThemeIntensity);
             ApplyTestMode();
             var window = GetComponent<TransparentOverlayWindow>();
             if (window != null)
@@ -211,6 +207,13 @@ namespace CrazyChat.Overlay
                 window.SetTargetDisplay(_settings.TargetDisplayIndex);
             }
 
+            ApplyAppearance();
+            ReclampVisibleChips();
+        }
+
+        internal void ApplyAppearance()
+        {
+            OverlaySkin.ConfigureAppearance(_settings.ThemeHue, _settings.ThemeIntensity);
             foreach (var pair in _chips)
             {
                 pair.Value?.ApplySkin();
@@ -219,7 +222,6 @@ namespace CrazyChat.Overlay
             _chatUi?.ApplyTheme();
             _settingsUi?.ApplyTheme();
             _todoUi?.ApplyTheme();
-            ReclampVisibleChips();
         }
 
         void ApplyTestMode()

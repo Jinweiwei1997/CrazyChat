@@ -61,6 +61,7 @@ namespace CrazyChat.Overlay
         Dropdown _themeDropdown;
         Slider _hueSlider;
         Slider _intensitySlider;
+        bool _appearancePending;
         Image _hueSwatch;
         Image _hueHandle;
         Image _intensityHandle;
@@ -90,14 +91,6 @@ namespace CrazyChat.Overlay
         [SerializeField] Image _cardImage;
         [SerializeField] Image _closeImage;
         string _page = DefaultPage;
-        OverlayTodoUi _todosUi;
-
-        public void BindTodos(OverlayTodoUi todos)
-        {
-            _todosUi = todos;
-            // Settings no longer hosts a Todo page; hide leftover prefab nodes if present.
-            HideTodoSettingsUi();
-        }
 
         void HideTodoSettingsUi()
         {
@@ -863,35 +856,32 @@ namespace CrazyChat.Overlay
             _intensityHandle = card?.Find("IntensityTrack/IntensityHandle")?.GetComponent<Image>();
             _intensityValue = card?.Find("IntensityValue")?.GetComponent<Text>();
 
-            if (_hueSlider != null)
-            {
-                _hueSlider.onValueChanged.RemoveAllListeners();
-                _hueSlider.onValueChanged.AddListener(value =>
-                {
-                    if (_view == null || _view.Settings == null)
-                    {
-                        return;
-                    }
-                    _view.Settings.SetThemeHue(value);
-                    _view.CommitUserSettings();
-                    RefreshLabels();
-                });
-            }
-            if (_intensitySlider != null)
-            {
-                _intensitySlider.onValueChanged.RemoveAllListeners();
-                _intensitySlider.onValueChanged.AddListener(value =>
-                {
-                    if (_view == null || _view.Settings == null)
-                    {
-                        return;
-                    }
-                    _view.Settings.SetThemeIntensity(value);
-                    _view.CommitUserSettings();
-                    RefreshLabels();
-                });
-            }
+            BindAppearanceSlider(_hueSlider, _view.Settings.SetThemeHue);
+            BindAppearanceSlider(_intensitySlider, _view.Settings.SetThemeIntensity);
         }
+
+        void BindAppearanceSlider(Slider slider, System.Action<float> setValue)
+        {
+            if (slider == null) return;
+            slider.onValueChanged.RemoveAllListeners();
+            slider.onValueChanged.AddListener(value =>
+            {
+                setValue(value);
+                _appearancePending = true;
+                OverlaySkin.ConfigureAppearance(_view.Settings.ThemeHue, _view.Settings.ThemeIntensity);
+                ApplyTheme(preview: true);
+            });
+        }
+
+        void CommitAppearance()
+        {
+            if (!_appearancePending || _view == null) return;
+            _appearancePending = false;
+            _view.Settings.Save();
+            if (_view.gameObject.activeInHierarchy) _view.ApplyAppearance();
+        }
+
+        void OnDisable() => CommitAppearance();
 
         void SelectAppearanceTheme(int theme)
         {
@@ -927,6 +917,11 @@ namespace CrazyChat.Overlay
                 _intensitySlider.SetValueWithoutNotify(_view.Settings.ThemeIntensity);
             }
 
+            RefreshAppearanceTint();
+        }
+
+        void RefreshAppearanceTint()
+        {
             var tint = OverlaySkin.ColorFromHue(
                 _view.Settings.ThemeHue, _view.Settings.ThemeIntensity);
             if (_hueSwatch != null)
@@ -1532,6 +1527,7 @@ namespace CrazyChat.Overlay
 
         void ShowPage(string pageName)
         {
+            CommitAppearance();
             if (string.IsNullOrEmpty(pageName))
             {
                 pageName = DefaultPage;
@@ -1860,6 +1856,7 @@ namespace CrazyChat.Overlay
 
         public void Hide()
         {
+            CommitAppearance();
             CloseAvatarOverlays();
             if (_panel != null)
             {
@@ -2047,7 +2044,7 @@ namespace CrazyChat.Overlay
             image.preserveAspect = true;
         }
 
-        public void ApplyTheme()
+        public void ApplyTheme(bool preview = false)
         {
             if (_cardRt == null)
             {
@@ -2075,7 +2072,7 @@ namespace CrazyChat.Overlay
             for (var i = 0; i < _themeImages.Count; i++)
             {
                 var image = _themeImages[i];
-                if (image == null)
+                if (image == null || (preview && !image.isActiveAndEnabled))
                 {
                     continue;
                 }
@@ -2198,10 +2195,16 @@ namespace CrazyChat.Overlay
             for (var i = 0; i < _themeLabels.Count; i++)
             {
                 var label = _themeLabels[i];
-                if (label != null)
+                if (label != null && (!preview || label.isActiveAndEnabled))
                 {
                     label.color = LabelColor(label);
                 }
+            }
+
+            if (preview)
+            {
+                RefreshAppearanceTint();
+                return;
             }
 
             var outline = _cardRt.GetComponent<Outline>();
@@ -2224,7 +2227,6 @@ namespace CrazyChat.Overlay
             }
 
             RefreshAppearanceControls();
-            _todosUi?.ApplyTheme();
         }
 
         Color LabelColor(Text label)
@@ -2264,6 +2266,11 @@ namespace CrazyChat.Overlay
 
         void LateUpdate()
         {
+            // Slider.onValueChanged also runs on a track click, before a drag starts.
+            if (_appearancePending && !TransparentOverlayWindow.IsPrimaryPointerDown &&
+                Input.GetAxisRaw("Horizontal") == 0f)
+                CommitAppearance();
+
             var chip = _view != null ? _view.LocalChip : null;
             var show = chip != null;
             if (_buttonRt != null)
