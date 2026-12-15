@@ -1,0 +1,10 @@
+**/config.env
+**/.env
+**/.venv/
+**/data/
+**/__pycache__/
+*.pyc
+scripts/app_build_5380420_auto.vdf
+.deploy-tokens.env
+steamcmd/
+steamcmd-builder/output/

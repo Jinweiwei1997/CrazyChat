@@ -1,0 +1,22 @@
+"AppBuild"
+{
+	"AppID" "5380420"
+	"Desc" "CrazyChat 0.14.3"
+	"ContentRoot" "E:\CrazyChat\Export\0.14.3\"
+	"BuildOutput" "E:\CrazyChat\tools\steam-release\steamcmd-builder\output\"
+	"Preview" "0"
+	"Depots"
+	{
+		"5380421"
+		{
+			"FileMapping"
+			{
+				"LocalPath" "*"
+				"DepotPath" "."
+				"recursive" "1"
+			}
+			"FileExclusion" "steam_appid.txt"
+			"FileExclusion" "build.log"
+		}
+	}
+}
