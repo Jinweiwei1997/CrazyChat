@@ -176,6 +176,7 @@ namespace CrazyChat.Overlay
             if (_input != null)
             {
                 _input.transition = Selectable.Transition.None;
+                _input.navigation = new Navigation { mode = Navigation.Mode.None };
                 _input.lineType = InputField.LineType.SingleLine;
                 _input.characterLimit = 200;
                 _input.caretColor = OverlaySkin.Text;
@@ -1185,6 +1186,12 @@ namespace CrazyChat.Overlay
                 return;
             }
 
+            if (!ViewerOpen && IsBareTabChord())
+            {
+                ToggleHistory();
+                return;
+            }
+
             if (HasKeyboardFocus && !ViewerOpen && IsPasteChord()) TryPasteImage();
         }
 
@@ -1192,6 +1199,14 @@ namespace CrazyChat.Overlay
         {
             if (ViewerOpen) CloseViewer(true);
             else Hide();
+        }
+
+        static bool IsBareTabChord()
+        {
+            if (!Input.GetKeyDown(KeyCode.Tab)) return false;
+            return !Input.GetKey(KeyCode.LeftControl) && !Input.GetKey(KeyCode.RightControl) &&
+                   !Input.GetKey(KeyCode.LeftAlt) && !Input.GetKey(KeyCode.RightAlt) &&
+                   !Input.GetKey(KeyCode.LeftShift) && !Input.GetKey(KeyCode.RightShift);
         }
 
         static bool IsPasteChord()
