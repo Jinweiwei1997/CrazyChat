@@ -5,6 +5,7 @@
 1. **[docs/ai-code-guide.md](docs/ai-code-guide.md)** — 框架
 2. **[docs/game-ui-rules.md](docs/game-ui-rules.md)** — 现行界面规则
 3. **[.cursor/rules/overlay-window-focus.mdc](.cursor/rules/overlay-window-focus.mdc)** — 透明窗焦点/穿透硬约束（禁止 `AttachThreadInput`、软抢时机、切应用关聊天）
+4. **设计、修改或审查界面时**，先读 [CrazyChat 界面设计规范](.cursor/skills/crazychat-ui-design/SKILL.md)（`crazychat-ui-design`），对照现有同类控件执行。
 
 不要把 `docs/桌面互动伙伴需求.md` 当现行需求。
 

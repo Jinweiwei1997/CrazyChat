@@ -1,0 +1,4 @@
+interface:
+  display_name: "CrazyChat 界面设计规范"
+  short_description: "设计和审查 CrazyChat 界面，统一主题、控件、浮动提示和交互反馈"
+  default_prompt: "请使用 $crazychat-ui-design 对照现有控件，检查 CrazyChat 界面的视觉与交互一致性，并给出改进建议。"

@@ -1,74 +1,80 @@
 ---
 name: crazychat-ui-design
-description: Maintains CrazyChat Overlay UI visual and interaction consistency. Use when creating, modifying, reviewing, or styling UI panels, cards, dialogs, settings pages, chat windows, tool buttons, inputs, dropdowns, lists, bubbles, or HUD elements under Project/Assets/Scripts/Overlay/.
+description: 设计、修改或审查 CrazyChat 的 Unity uGUI 界面时使用。涵盖聊天、设置、桌面头像、麻袋和互动控件，统一按钮、浮动提示、未读角标、主题与交互反馈。仅适用于 CrazyChat 项目。
 ---
 
-# CrazyChat UI Design
+# CrazyChat 界面设计规范
 
-## Before editing
+让聊天内容和当前操作最容易看清。常用工具保持轻量，收到新消息、选中或出错时，只突出发生变化的部分。
 
-1. Read `docs/game-ui-rules.md` and `docs/ai-code-guide.md`.
-2. Inspect the closest existing interface. Prefer settings/chat for windows and `OverlayTodoUi` for a compact anchored card.
-3. Extend the responsible existing `*Ui`; do not add a UI framework, manager, event bus, Canvas, or fallback implementation.
+## 动手前
 
-## Structure
+1. 从 CrazyChat 仓库根目录读取 `docs/game-ui-rules.md` 和 `docs/ai-code-guide.md`。涉及聊天焦点、透明窗或点击穿透时，再读 `.cursor/rules/overlay-window-focus.mdc`。
+2. 先找用途最接近的控件，核对实际 Prefab、绑定代码和 `ApplyTheme` 的最终样式。聊天工具看 `OverlayChatUi`，设置行看 `OverlaySettingsUi`，桌面提示看 `FriendAvatarChip`，打卡看 `OverlayTodoUi`。沿用已有样式和交互，避免把个别历史偏差当成新规范。
+3. 先确定控件承担的动作、要表达的状态，以及它显示在固定背景上还是覆盖在内容上。只做视觉调整时，保留原有触发条件、点击范围、滚动位置与焦点行为。
 
-- Use existing Canvas layers: `BagLayer`, `FriendLayer`, `FxLayer`, `ChromeLayer`, `WindowLayer`, `ModalLayer`.
-- Assemble only in `FriendOverlayView.Build`; keep the View limited to wiring.
-- Migrated interfaces load their required Prefab and bind existing nodes only. Do not recreate missing static controls at runtime.
-- Unmigrated interfaces may keep one `Create()` + uGUI construction path until migrated.
-- Use uGUI `Text` and `OverlaySprites.UiFont`. Decorative graphics must set `raycastTarget = false`.
-- Render window UI at 1:1 pixel scale. Use integer sizes and positions where practical.
+## 窗口布局与文字
 
-## Visual language
+设置与聊天采用紧凑的扁平布局，窗口按 1:1 像素显示，尽量用整数尺寸和坐标。头像缩放不影响聊天、设置或麻袋。优先复用相邻控件的常量，以下尺寸以聊天窗口为例。
 
-- Derive all colors from `OverlaySkin`; never hardcode a parallel palette.
-- Main card: `ThemeBackground(theme)`.
-- Header: `ThemeHeader(theme)` or the card background when the adjacent established interface does so.
-- Section/body: `ThemeSection(theme)`.
-- Input: `ThemeInputBackground(theme)`.
-- Hover: `ThemeHover(theme)`.
-- Divider/1px outline: `ThemeDivider(theme)`.
-- Primary or selected state: `ThemeAccent(theme)`; use low alpha for selected backgrounds.
-- Primary text: `SettingsThemeText(theme)`.
-- Secondary/placeholder/completed text: `ThemeMuted(theme)`.
-- Destructive action: `ThemeDanger(theme)`.
+| 元素 | 参考尺寸与做法 |
+| --- | --- |
+| 标题栏 | 高 36 px，标题 14 px，左对齐，左侧留 12 px |
+| 正文与说明 | 正文和操作文字 13 px，提示 12 px，时间与短引用 11 px |
+| 工具按钮 | 图标 16 px，居中放在约 28 × 28 px 的点击区内。图标与点击区分别定尺寸 |
+| 留白与分隔 | 聊天内容距边缘 8 px，输入区相邻控件间隔 6 px，主要区域用 1 px 分隔线 |
+| 轮廓 | 卡片、气泡用 `OverlaySprites.RoundedRect`，圆形按钮底用 `Circle`，小圆角控件和分隔线分别用 `control_rect`、`square_rect`。关闭投影 |
 
-Use `OverlaySprites.RoundedRect` for cards and rounded surfaces, `OverlaySprites.Circle` for compact icon buttons, and the existing `control_rect`/`square_rect` resources for low-radius controls and 1px dividers. Keep corners restrained, spacing compact, and shadows disabled.
+使用 uGUI `Text` 和 `OverlaySprites.UiFont`。Windows 正文优先使用 Microsoft YaHei UI，项目内置 Noto Sans SC 作为后备。中文、数字和图标并排时检查垂直居中与截断。
 
-## Typography and controls
+## 主题和层次
 
-- Window title: approximately 14px, left aligned with 12px inset.
-- Body/control text: approximately 13px.
-- Tool icon: 16px in an approximately 28px hit area.
-- Use existing Codicons as transparent PNG sprites and tint them with theme text or accent color.
-- Bake icons into a 64px canvas with a 48px content box so mixed icons read at the same weight.
-- Enable mipmaps (`enableMipMap: 1`, `mipMapsPreserveCoverage: 1`) on icon PNGs, and keep procedural sprites such as `OverlaySprites.Circle` on a mip chain. A 64-128px texture drawn at 11-22px aliases without one.
-- Below roughly 14px, a stock Codicon hairline stroke disappears. Bake a bolder variant (stroke around 2.9/16) for that size instead of scaling the standard icon, and leave the standard icon in place for normal 16px use.
-- Tool buttons rest transparent, show `ThemeHover` on hover, and do not add a permanent filled background.
-- Inputs use theme input background, themed caret/selection, and a subtle divider-colored boundary.
-- Selected/active state must be visible through accent color, not through unrelated hardcoded color.
-- Keep 1px separators between major regions; do not use drop shadows.
+颜色统一从 `OverlaySkin` 取得。支持深色、浅色及自定义色相和强度。下表中的数值用于对照现状，已有主题方法的值直接复用。
 
-## Behavior
+| 用途 | 取色和状态 |
+| --- | --- |
+| 窗口 | 卡片用 `ThemeBackground`。聊天的标题、正文和卡片同底，设置标题与页签栏也随卡片同底。需要区分层次时再用 `ThemeHeader` 或 `ThemeSection` |
+| 文字与图标 | 正文用 `SettingsThemeText`，次要说明、占位和已完成内容用 `ThemeMuted`。压在强调色上用 `ThemeAccentText`，其他实色底用 `ContrastText` |
+| 输入区 | `ThemeInputBackground` 背景、`ThemeDivider` 细边框、正文色光标。聊天输入框的选区用不透明度 45% 的 `ThemeAccent` |
+| 消息气泡 | 对方气泡用 `ThemeControl`。自己的气泡在此基础上混入 `ThemeAccent`，浅色主题混入 22%，深色主题混入 42%。这是混色比例 |
+| 状态 | 选中和开启用 `ThemeAccent`，成功用 `ThemeSuccess`，删除、错误用 `ThemeDanger`。保留文字或图标含义，避免只靠颜色区分 |
 
-- Preserve established open, close, back, outside-click, focus, Enter, and Esc behavior from `docs/game-ui-rules.md`.
-- Theme application must include inactive Prefab templates and dynamically cloned rows.
-- Reapplying a theme must be idempotent: do not stack listeners, hover relays, outlines, or effects.
-- Dynamic lists use dictionaries keyed by stable IDs and destroy stale rows; do not rebuild every frame.
-- Visual transparency must not change intended hit, hover, drag, or selection areas.
+## 按钮与反馈
 
-## Scope boundaries
+- **工具按钮**参考发送、历史和关闭。默认透明，悬停用 `ThemeHover`，浅色主题不透明度 6%，深色 8%。移出恢复原状态。通过 `BindToolbarHover` 或已有的 `OverlayHoverRelay` 接线，避免常驻实心强调色底。
+- **文字操作和开关**参考设置页签、操作行。普通状态透明，选中页签和开启的开关使用不透明度 30% 的强调色底。移出时仍能辨认选中状态。禁用项降低对比度并停止响应。
+- **角标和提示**把数量附在关联入口旁。桌上头像和麻袋沿用白字红底未读角标，零条隐藏，计数复用 `OverlayConfig.FormatUnread`，默认超过 99 条显示 `99+`。短说明用次要文字，错误提示靠近出错的控件。
+- **桌面例外**沿用所在组件的样式。头像气泡用半透明强调色底，麻袋保留半透明深底和白字，互动按钮沿用 `OverlayInteractUi` 的悬停与选中反馈。窗口工具按钮的透明底规则只适用于同类工具。
 
-- New interactions remain desktop-avatar only and use `IOverlayInteractAction` → catalog → `OverlayInteractFx` → channel 2.
-- Do not add interactions, A/B effects, key reactions, or desktop bubbles to the bag.
-- Chat remains channel 1. Do not create another transport or Canvas.
+### 浮动提示与返回底部
 
-## Verification
+把“返回底部”视为动作，把“有几条新消息”视为状态。优先用固定位置的向下图标配数量角标或短提示。仅有图标时点击区约 28 × 28 px。显示数量时沿可用方向扩展，整段提示都可点，图标不随数字位数移动。
 
-- Check dark, light, and custom accent themes.
-- Check normal, hover, selected/active, disabled, completed, and destructive states that exist.
-- Check long Chinese text, empty lists, list overflow, screen-edge placement, and 1:1 text clarity.
-- Confirm decorative images do not intercept clicks and transparent controls retain their hit areas.
-- Confirm Prefab-backed interfaces do not add tabs, pages, or static controls at runtime.
-- Do not wait for Unity compilation or batchmode verification; report any Play Mode checks left to the user.
+| 场景 | 应有表现 |
+| --- | --- |
+| 简易聊天、完整历史已在底部 | 跟随最新消息，隐藏返回入口并清掉本次提示计数 |
+| 正在翻阅历史，暂无新消息 | 保持阅读位置，只显示低干扰的返回图标，无数字、无常驻高亮 |
+| 阅读期间收到新消息 | 保持原位置，在原入口旁显示新增数量，只强调新增状态。点击返回最新消息，手动滚到底也清除提示 |
+
+浮动控件固定在消息视口内，独立于滚动行。优先避开正文、缩略图和输入区。若透明图标在图片上难以辨认，可用紧贴图标的主题中性底或细边界衬托，悬停仍有明确反馈。沿用 `OverlayChatUi` 的 `ReadingHistory` 和 `JumpToLatest`，保留自己发送后跟随最新消息的行为。历史浏览期间的新增数量与好友未读数分别维护。
+
+## 图标资源
+
+优先复用 `Resources/Overlay/UI/` 中的透明 Codicons PNG，按主题染色。箭头等操作图标避免用字体字符代替。缺少合适图标且只允许改脚本时，简单图形可沿用 `OverlaySprites` 的生成与缓存方式，保持线宽一致，避免每帧生成纹理。
+
+新增或更新图标时，使用 64 × 64 px 画布、48 × 48 px 内容区，开启 `enableMipMap` 和 `mipMapsPreserveCoverage`。程序生成的圆底也保留多级纹理。小于约 14 px 的细线图标优先用加粗版，参考收藏格的勾和叉，笔画约为 16 px 下的 2.9 px。常规 16 px 图标保持原线宽。
+
+## 实现边界
+
+- 业务脚本限 `Project/Assets/Scripts/Overlay/`。扩展现有组件，`FriendOverlayView.Build` 只装配和接线。沿用现有 Canvas，不新增管理器、事件总线、界面框架或通信通道。
+- 按用途挂到现有层。麻袋用 `BagLayer`，头像后方道具用 `UnderFriendLayer`，头像用 `FriendLayer`，特效用 `FxLayer`，附属控件用 `ChromeLayer`，窗口用 `WindowLayer`，模态内容用 `ModalLayer`，隐身提示用 `StealthHudLayer`。
+- 聊天和设置分别加载 `Resources/Prefab/UI/ChatPanel.prefab`、`Resources/Prefab/UI/SettingsMenu.prefab`。固定控件预置在 Prefab，运行时绑定现有节点。不要为缺失节点补建静态控件或引入双套实现。未迁移界面沿用现有 `Create()` 路径。
+- 已经由脚本创建的控件，如聊天返回底部入口和回复条，调整样式时就地复用。不要借机迁移、重新生成 Prefab 或改动未授权的资源。
+- 聊天消息行等数据内容可动态生成。动态列表按稳定标识复用，移除失效条目，避免每帧重建。主题覆盖未激活模板与后续生成的行，反复切换不叠加监听、悬停组件、描边或特效。
+- 装饰图形设 `raycastTarget = false`，点击由实际控件接收。聊天走通道 1。互动沿用 `IOverlayInteractAction`、`OverlayInteractCatalog`、`OverlayInteractFx` 和通道 2。麻袋保留头像、名称、摘要、未读、点击聊天及拖放。互动、A/B 形象、按键反应和桌面气泡只作用于桌上头像。
+
+## 交付前核对
+
+- 对照同类控件检查深浅主题和自定义强调色下的常态、悬停、移出、选中、禁用及适用的成功或错误状态。
+- 检查长中文、空列表、溢出、屏幕边缘、图标清晰度、点击穿透和拖放。浮动控件还要检查文字、图片两种背景，以及无新增、单条、多条和清空时的位置变化。
+- 涉及聊天时核对打开、切换、返回、关闭、失焦、Enter、Esc、草稿和历史阅读位置。检查静态节点来源与重复绑定。区分源码核对和实际运行结果，说明尚未验证的项目。常规样式核对不等待 Unity 编译或批处理，用户明确要求的验证按其范围执行。
