@@ -29,6 +29,7 @@ namespace CrazyChat.Overlay
         const float TimeGap = 2f;
         const long TimeSeparatorSeconds = 300L;
         const float ToolbarButtonSize = 28f;
+        const float JumpBadgeHeight = 18f;
         const float FollowLatestDistance = 30f;
         const float SendButtonWidth = ToolbarButtonSize;
         const float HistoryButtonWidth = ToolbarButtonSize;
@@ -57,6 +58,7 @@ namespace CrazyChat.Overlay
         [SerializeField] ScrollRect _scroll;
         [SerializeField] RectTransform _content;
         Image _jumpToLatest;
+        Image _jumpBadge;
         int _newMessageCount;
         [SerializeField] RectTransform _imageStrip;
         [SerializeField] RawImage _imageThumb;
@@ -156,14 +158,7 @@ namespace CrazyChat.Overlay
             BindClick(FindNode(_cardRt, "Header/Close"), Hide);
             BindClick(FindNode(_cardRt, "Send"), Send);
             BindClick(FindNode(_cardRt, "History"), ToggleHistory);
-            // Keep the existing prefab status label fixed to the viewport, outside the scrolling rows.
-            _jumpToLatest = CreateImage("JumpToLatest", _scroll.viewport, Color.white, OverlaySprites.RoundedRect);
-            _jumpToLatest.gameObject.SetActive(false);
-            _status.rectTransform.SetParent(_jumpToLatest.rectTransform, false);
-            Stretch(_status.rectTransform);
-            _status.raycastTarget = false;
-            _status.gameObject.SetActive(true);
-            BindClick(_jumpToLatest, JumpToLatest);
+            BindJumpButton();
             _scroll.onValueChanged.AddListener(OnScrollChanged);
             BindToolbarHover(FindNode(_cardRt, "Header/Close")?.GetComponent<Image>());
             BindToolbarHover(FindNode(_cardRt, "Send")?.GetComponent<Image>());
@@ -194,6 +189,43 @@ namespace CrazyChat.Overlay
 
             ApplyFonts();
             ApplyLayout();
+        }
+
+        void BindJumpButton()
+        {
+            _jumpToLatest = CreateImage("JumpToLatest", _scroll.viewport, Color.white, OverlaySprites.Circle);
+            _jumpToLatest.gameObject.SetActive(false);
+            _jumpToLatest.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1f, -1f);
+            BindClick(_jumpToLatest, JumpToLatest);
+            OverlayHoverRelay.Bind(_jumpToLatest.gameObject, () => SetJumpHover(true), () => SetJumpHover(false));
+
+            // 箭头固定在右侧，数字向左展开，整块共用一个点击区。
+            var icon = CreateIconPlaceholder(_jumpToLatest.rectTransform, 16f);
+            icon.sprite = OverlaySprites.ArrowDown;
+            icon.rectTransform.anchorMin = icon.rectTransform.anchorMax = new Vector2(1f, 0.5f);
+            icon.rectTransform.anchoredPosition = new Vector2(-ToolbarButtonSize * 0.5f, 0f);
+
+            _jumpBadge = CreateImage("JumpBadge", _jumpToLatest.rectTransform, Color.white, OverlaySprites.RoundedRect);
+            _jumpBadge.raycastTarget = false;
+            _status.rectTransform.SetParent(_jumpBadge.rectTransform, false);
+            Stretch(_status.rectTransform);
+            _status.raycastTarget = false;
+            _status.verticalOverflow = VerticalWrapMode.Overflow;
+            _status.gameObject.SetActive(true);
+        }
+
+        void SetJumpHover(bool hovered)
+        {
+            // 浮在图片上时也要有中性底，悬停颜色按工具栏的透明度叠加。
+            var theme = CurrentTheme;
+            var background = OverlaySkin.ThemeBackground(theme);
+            if (hovered)
+            {
+                var hover = OverlaySkin.ThemeHover(theme);
+                background = Color.Lerp(background, hover, hover.a);
+                background.a = 1f;
+            }
+            _jumpToLatest.color = background;
         }
 
         static void BindClick(Component graphic, UnityEngine.Events.UnityAction action)
@@ -305,6 +337,7 @@ namespace CrazyChat.Overlay
             for (var i = 0; i < images.Length; i++)
             {
                 var image = images[i];
+                if (image == _jumpToLatest || image == _jumpBadge) continue;
                 var name = image.gameObject.name;
                 if (name == "Icon")
                 {
@@ -385,7 +418,9 @@ namespace CrazyChat.Overlay
 
             if (_jumpToLatest != null)
             {
-                _jumpToLatest.color = OverlaySkin.ThemeAccent(theme);
+                SetJumpHover(false);
+                _jumpToLatest.GetComponent<Outline>().effectColor = OverlaySkin.ThemeDivider(theme);
+                _jumpBadge.color = OverlaySkin.ThemeAccent(theme);
                 _status.color = OverlaySkin.ThemeAccentText(theme);
             }
             RefreshImageStrip();
@@ -1413,13 +1448,27 @@ namespace CrazyChat.Overlay
         void UpdateJumpButton()
         {
             var show = ReadingHistory;
-            if (!show) _newMessageCount = 0;
             _jumpToLatest.gameObject.SetActive(show);
-            if (!show) return;
+            if (!show)
+            {
+                _newMessageCount = 0;
+                SetJumpHover(false);
+                return;
+            }
 
-            _status.text = _newMessageCount > 0 ? $"↓ {_newMessageCount} 条新消息" : "↓";
-            _status.fontSize = _newMessageCount > 0 ? 12 : 18;
-            var width = _newMessageCount > 0 ? _status.preferredWidth + 20f : ToolbarButtonSize;
+            var hasNew = _newMessageCount > 0;
+            _jumpToLatest.sprite = hasNew ? OverlaySprites.RoundedRect : OverlaySprites.Circle;
+            _jumpBadge.gameObject.SetActive(hasNew);
+            var width = ToolbarButtonSize;
+            if (hasNew)
+            {
+                _status.text = _view.Config.FormatUnread(_newMessageCount);
+                var badgeWidth = Mathf.Max(JumpBadgeHeight, Mathf.Ceil(_status.preferredWidth) + 8f);
+                const float inset = (ToolbarButtonSize - JumpBadgeHeight) * 0.5f;
+                PinBottomRight(_jumpBadge.rectTransform, new Vector2(-ToolbarButtonSize, inset),
+                    new Vector2(badgeWidth, JumpBadgeHeight));
+                width += badgeWidth + inset;
+            }
             PinBottomRight(_jumpToLatest.rectTransform, new Vector2(-WindowInset, WindowInset),
                 new Vector2(width, ToolbarButtonSize));
         }

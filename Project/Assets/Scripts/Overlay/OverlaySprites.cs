@@ -12,6 +12,7 @@ namespace CrazyChat.Overlay
         public static readonly Color Danger = new Color(0.80f, 0.33f, 0.35f, 1f);
         public static readonly Color TextMuted = new Color(1f, 1f, 1f, 0.42f);
         static Sprite _circle;
+        static Sprite _arrowDown;
         static Sprite _sparkles;
         static Sprite _dashedCircle;
         static Sprite _roundedRect;
@@ -53,6 +54,15 @@ namespace CrazyChat.Overlay
                 }
 
                 return _circle;
+            }
+        }
+
+        internal static Sprite ArrowDown
+        {
+            get
+            {
+                if (_arrowDown == null) _arrowDown = CreateArrowDown();
+                return _arrowDown;
             }
         }
 
@@ -227,6 +237,35 @@ namespace CrazyChat.Overlay
 
             tex.SetPixels(pixels);
             tex.Apply(true, false);
+            return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
+        }
+
+        static Sprite CreateArrowDown()
+        {
+            // 与工具栏图标同为 64 px 画布、48 px 内容区。左右对称，只计算半支箭头。
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
+            {
+                name = "OverlayArrowDown",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            var pixels = new Color[size * size];
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    var p = new Vector2(Mathf.Abs(x + 0.5f - size / 2f), y + 0.5f);
+                    var shaft = new Vector2(0f, Mathf.Clamp(p.y, 11f, 53f));
+                    // 斜边从箭尖 (0, 11) 延伸至 (20, 31)。
+                    var t = Mathf.Clamp((p.x + p.y - 11f) * 0.5f, 0f, 20f);
+                    var head = new Vector2(t, 11f + t);
+                    var distance = Mathf.Min(Vector2.Distance(p, shaft), Vector2.Distance(p, head));
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(3.5f - distance));
+                }
+            }
+            tex.SetPixels(pixels);
+            tex.Apply(true, true);
             return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect);
         }
 
