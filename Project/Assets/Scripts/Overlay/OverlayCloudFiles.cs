@@ -157,9 +157,10 @@ namespace CrazyChat.Overlay
             return local;
         }
 
-        internal static bool WriteText(string name, string text, bool cloud = true, Action saved = null)
+        internal static bool WriteText(string name, string text, bool cloud = true, Action saved = null,
+            bool refreshBackup = false)
         {
-            return WriteLocal(name, System.Text.Encoding.UTF8.GetBytes(text), cloud, saved);
+            return WriteLocal(name, System.Text.Encoding.UTF8.GetBytes(text), cloud, saved, refreshBackup);
         }
 
         internal static bool HasLocalRetry(string name) => LocalRetries.ContainsKey(name);
@@ -175,16 +176,19 @@ namespace CrazyChat.Overlay
             return true;
         }
 
-        static bool WriteLocal(string name, byte[] data, bool cloud, Action saved)
+        static bool WriteLocal(string name, byte[] data, bool cloud, Action saved, bool refreshBackup)
         {
             var path = LocalPath(name);
             try
             {
-                WriteAtomic(path, data);
+                // 主动清空记录时先更新恢复副本，替换主文件时避免把旧记录写回备份。
+                if (refreshBackup) WriteAtomic(path + ".bak", data, backup: false);
+                WriteAtomic(path, data, backup: !refreshBackup);
             }
             catch (Exception e)
             {
-                if (!Unreadable.Contains(path)) LocalRetries[name] = () => WriteLocal(name, data, cloud, saved);
+                if (!Unreadable.Contains(path))
+                    LocalRetries[name] = () => WriteLocal(name, data, cloud, saved, refreshBackup);
                 Debug.LogWarning("[Overlay] 本地存档写入失败 " + name + " " + e.Message);
                 return false;
             }

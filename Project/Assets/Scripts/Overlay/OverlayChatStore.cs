@@ -80,6 +80,7 @@ namespace CrazyChat.Overlay
         // Keep the previous history's images intact until the replacement JSON is on disk.
         readonly HashSet<string> _discardAfterSave = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         HashSet<ulong> _readWhileLocked;
+        bool _refreshBackup;
 
         internal bool SavePending => PersistToDisk && OverlayCloudFiles.HasLocalRetry(FileName);
 
@@ -139,6 +140,7 @@ namespace CrazyChat.Overlay
             _threads.Clear();
             _unread.Clear();
             _discardAfterSave.Clear();
+            _refreshBackup = false;
             if (!PersistToDisk)
             {
                 return;
@@ -210,7 +212,7 @@ namespace CrazyChat.Overlay
         {
             if (!PersistToDisk)
             {
-                DiscardSavedImages();
+                OnHistorySaved();
                 return;
             }
 
@@ -226,11 +228,14 @@ namespace CrazyChat.Overlay
                 });
             }
 
-            OverlayCloudFiles.WriteText(FileName, JsonUtility.ToJson(data), saved: DiscardSavedImages);
+            OverlayCloudFiles.WriteText(FileName, JsonUtility.ToJson(data), saved: OnHistorySaved,
+                refreshBackup: _refreshBackup);
         }
 
-        void DiscardSavedImages()
+        void OnHistorySaved()
         {
+            // 有新消息覆盖待重试的存档时，仍要保留清空操作的备份要求，直到写入成功。
+            _refreshBackup = false;
             if (_discardAfterSave.Count == 0) return;
             foreach (var messages in _threads.Values)
                 foreach (var message in messages)
@@ -394,6 +399,26 @@ namespace CrazyChat.Overlay
             _unread[friendId] = 0;
             Save();
             Changed?.Invoke(friendId, Change.Read);
+        }
+
+        internal bool CanClearHistory(ulong friendId)
+        {
+            // 存档锁定时内存里只有本次会话的新消息，等原记录合并后再允许清空。
+            return friendId != 0 && _readWhileLocked == null && GetLatest(friendId) != null &&
+                   (OverlayCloudFiles.AccountId == 0 || OverlayCloudFiles.IsCurrentAccount);
+        }
+
+        public bool ClearHistory(ulong friendId)
+        {
+            if (!CanClearHistory(friendId)) return false;
+
+            foreach (var message in _threads[friendId]) Discard(message);
+            _threads.Remove(friendId);
+            _unread.Remove(friendId);
+            _refreshBackup = true;
+            Save();
+            Changed?.Invoke(friendId, Change.History);
+            return true;
         }
 
         bool TrimStored()

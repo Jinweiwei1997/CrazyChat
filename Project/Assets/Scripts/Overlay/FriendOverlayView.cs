@@ -680,7 +680,7 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (_targeting && (_chatUi == null || !_chatUi.ViewerOpen)) StopTargeting();
+            if (_targeting && (_chatUi == null || !_chatUi.PopupOpen)) StopTargeting();
             else if (_chatUi != null && _chatUi.IsOpen) _chatUi.Cancel();
         }
 
@@ -689,7 +689,7 @@ namespace CrazyChat.Overlay
             if (_stealth != null && _stealth.BlocksShortcuts) return false;
             if (_settingsUi != null && _settingsUi.IsOpen) return false;
             if (_todoUi != null && (_todoUi.IsOpen || _todoUi.IsEditingCheckin)) return false;
-            if (_chatUi != null && _chatUi.ViewerOpen) return false;
+            if (_chatUi != null && _chatUi.PopupOpen) return false;
             var selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
             return selected == null || selected.GetComponent<InputField>() == null;
         }

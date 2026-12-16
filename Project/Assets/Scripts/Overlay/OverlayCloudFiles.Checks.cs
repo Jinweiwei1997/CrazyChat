@@ -59,6 +59,7 @@ namespace CrazyChat.Overlay
                     chat.MarkRead(4);
                     chat.Add(4, "锁定期间", false, 4);
                     Check(chat.SavePending, "locked history must wait for recovery");
+                    Check(!chat.ClearHistory(4), "cannot clear partially loaded history");
                 }
                 RetryPending();
                 reopened.Load();
@@ -87,6 +88,18 @@ namespace CrazyChat.Overlay
                 reopened.Load();
                 Check(notifications == 1 && reopened.GetUnread(7) == 0 && reopened.GetUnread(8) == 1,
                     "active chat is saved as read in one notification");
+                Check(chat.ClearHistory(7) && notifications == 2, "clear active chat in one notification");
+                File.WriteAllText(history, "{broken");
+                reopened.Load();
+                Check(reopened.GetLatest(7) == null && reopened.GetLatest(8)?.text == "其他聊天" &&
+                    reopened.GetUnread(8) == 1, "backup recovery must not restore a cleared chat");
+                chat.Add(7, "清空后", false, 7);
+                Check(chat.GetUnread(7) == 0, "clearing history keeps the chat open");
+                Check(chat.ClearHistory(4) && OverlayChatImageFiles.Load(a) == null, "cleared chat releases images");
+                reopened.Load();
+                Check(reopened.GetLatest(4) == null && reopened.GetUnread(4) == 0 &&
+                    reopened.GetLatest(7)?.text == "清空后" && reopened.GetUnread(8) == 1,
+                    "clear only the selected friend after reload");
                 chat.SetOpenFriend(0);
                 chat.Add(7, "关窗后", false, 7);
                 Check(chat.GetUnread(7) == 1, "closed chat counts new messages");

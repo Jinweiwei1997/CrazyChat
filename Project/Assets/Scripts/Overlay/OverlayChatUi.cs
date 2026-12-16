@@ -57,6 +57,11 @@ namespace CrazyChat.Overlay
         [SerializeField] GameObject _historyButton;
         [SerializeField] ScrollRect _scroll;
         [SerializeField] RectTransform _content;
+        Image _historyMore;
+        Image _historyPopup;
+        Image _historyMenu;
+        Image _clearConfirm;
+        Image _clearHistory;
         Image _jumpToLatest;
         Image _jumpBadge;
         int _newMessageCount;
@@ -133,6 +138,54 @@ namespace CrazyChat.Overlay
         public void EditorPopulate()
         {
             Build();
+            BuildHistoryMenu();
+        }
+
+        void BuildHistoryMenu()
+        {
+            var more = CreateImage("HistoryMore", _cardRt.Find("Header"), Color.clear, _controlSprite);
+            var rt = more.rectTransform;
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(1f, 0.5f);
+            rt.anchoredPosition = new Vector2(-WindowInset - ToolbarButtonSize, 0f);
+            rt.sizeDelta = new Vector2(ToolbarButtonSize, ToolbarButtonSize);
+            var dots = new[] { "DotLeft", "DotCenter", "DotRight" };
+            for (var i = 0; i < dots.Length; i++)
+            {
+                var dot = CreateImage(dots[i], rt, Color.white, null);
+                dot.raycastTarget = false;
+                dot.rectTransform.anchoredPosition = new Vector2((i - 1) * 5f, 0f);
+                dot.rectTransform.sizeDelta = new Vector2(3f, 3f);
+            }
+            more.gameObject.SetActive(false);
+
+            var popup = CreateImage("HistoryPopup", _cardRt, Color.clear, null);
+            Stretch(popup.rectTransform);
+            var menu = CreateImage("HistoryMenu", popup.transform, OverlaySkin.ThemeBackground(1), _controlSprite);
+            PinTopRight(menu.rectTransform, new Vector2(-WindowInset - ToolbarButtonSize, -HeaderHeight), new Vector2(112f, 36f));
+            var item = CreateImage("ClearHistory", menu.transform, Color.clear, _controlSprite);
+            PinTopRight(item.rectTransform, new Vector2(-4f, -4f), new Vector2(104f, ToolbarButtonSize));
+            FillLabel(item.transform, "清空聊天记录", 13, OverlaySkin.SettingsThemeText(1));
+
+            var panel = CreateImage("ClearConfirm", popup.transform, OverlaySkin.ThemeBackground(1), _controlSprite);
+            panel.rectTransform.sizeDelta = new Vector2(252f, 130f);
+            var title = PlaceAnchoredLabel(panel.transform, "清空聊天记录？", 14, OverlaySkin.SettingsThemeText(1), TextAnchor.MiddleLeft);
+            title.name = "Title";
+            PinTopRight(title.rectTransform, new Vector2(-14f, -12f), new Vector2(224f, 22f));
+            var detail = PlaceAnchoredLabel(panel.transform, "你与该好友的消息和图片将被删除。\n此操作无法撤销，不影响对方。",
+                12, OverlaySkin.ThemeMuted(1), TextAnchor.MiddleLeft);
+            detail.name = "Detail";
+            PinTopRight(detail.rectTransform, new Vector2(-14f, -38f), new Vector2(224f, 40f));
+            BuildHistoryAction(panel.transform, "Cancel", "取消", 80f, OverlaySkin.ThemeControl(1));
+            BuildHistoryAction(panel.transform, "Confirm", "清空", 14f, OverlaySkin.ThemeDanger(1));
+            panel.gameObject.SetActive(false);
+            popup.gameObject.SetActive(false);
+        }
+
+        void BuildHistoryAction(Transform parent, string name, string label, float right, Color color)
+        {
+            var button = CreateImage(name, parent, color, _controlSprite);
+            PinBottomRight(button.rectTransform, new Vector2(-right, 12f), new Vector2(60f, ToolbarButtonSize));
+            FillLabel(button.transform, label, 13, OverlaySkin.ContrastText(color));
         }
 #endif
 
@@ -158,6 +211,7 @@ namespace CrazyChat.Overlay
             BindClick(FindNode(_cardRt, "Header/Close"), Hide);
             BindClick(FindNode(_cardRt, "Send"), Send);
             BindClick(FindNode(_cardRt, "History"), ToggleHistory);
+            BindHistoryMenu();
             BindJumpButton();
             _scroll.onValueChanged.AddListener(OnScrollChanged);
             BindToolbarHover(FindNode(_cardRt, "Header/Close")?.GetComponent<Image>());
@@ -189,6 +243,92 @@ namespace CrazyChat.Overlay
 
             ApplyFonts();
             ApplyLayout();
+        }
+
+        void BindHistoryMenu()
+        {
+            _historyMore = _cardRt.Find("Header/HistoryMore").GetComponent<Image>();
+            _historyPopup = _cardRt.Find("HistoryPopup").GetComponent<Image>();
+            _historyMenu = BindHistoryPanel("HistoryMenu");
+            _clearConfirm = BindHistoryPanel("ClearConfirm");
+            _clearHistory = _historyMenu.transform.Find("ClearHistory").GetComponent<Image>();
+
+            BindMenuClick(_historyMore, () => ShowHistoryPopup(false));
+            BindToolbarHover(_historyMore);
+            BindMenuClick(_historyPopup, () => CloseHistoryPopup(true));
+            BindMenuClick(_clearHistory, () => ShowHistoryPopup(true));
+            BindToolbarHover(_clearHistory);
+            BindHistoryAction("Cancel", () => CloseHistoryPopup(true));
+            BindHistoryAction("Confirm", () =>
+            {
+                CloseHistoryPopup(true);
+                _chat.Store.ClearHistory(_friendId);
+            });
+        }
+
+        Image BindHistoryPanel(string name)
+        {
+            var panel = _historyPopup.transform.Find(name).GetComponent<Image>();
+            panel.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1f, -1f);
+            // 点击面板内的空白或说明文字不触发外层取消。
+            panel.gameObject.AddComponent<EventTrigger>();
+            return panel;
+        }
+
+        static void BindMenuClick(Image target, UnityEngine.Events.UnityAction action)
+        {
+            BindClick(target, action);
+            // 不让方向键把选中项移到弹层背后的聊天按钮。
+            target.GetComponent<Button>().navigation = new Navigation { mode = Navigation.Mode.None };
+        }
+
+        void BindHistoryAction(string name, UnityEngine.Events.UnityAction action)
+        {
+            var button = _clearConfirm.transform.Find(name).GetComponent<Image>();
+            BindMenuClick(button, action);
+            OverlayHoverRelay.Bind(button.gameObject,
+                () => StyleHistoryAction(button, true), () => StyleHistoryAction(button, false));
+        }
+
+        void StyleHistoryAction(Image button, bool hover)
+        {
+            var color = button.name == "Confirm" ? OverlaySkin.ThemeDanger(CurrentTheme) : OverlaySkin.ThemeControl(CurrentTheme);
+            var foreground = OverlaySkin.ContrastText(color);
+            button.color = hover ? Color.Lerp(color, foreground, 0.08f) : color;
+            button.GetComponentInChildren<Text>(true).color = foreground;
+        }
+
+        void ShowHistoryPopup(bool confirm)
+        {
+            ReleaseInputFocus();
+            var theme = CurrentTheme;
+            if (confirm)
+            {
+                StyleHistoryAction(_clearConfirm.transform.Find("Cancel").GetComponent<Image>(), false);
+                StyleHistoryAction(_clearConfirm.transform.Find("Confirm").GetComponent<Image>(), false);
+            }
+            else
+            {
+                var canClear = _chat.Store.CanClearHistory(_friendId);
+                _clearHistory.color = Color.clear;
+                _clearHistory.raycastTarget = canClear;
+                _clearHistory.GetComponent<Button>().interactable = canClear;
+                _clearHistory.GetComponentInChildren<Text>(true).color = canClear
+                    ? OverlaySkin.SettingsThemeText(theme) : OverlaySkin.ThemeMuted(theme);
+            }
+
+            _historyPopup.color = confirm ? new Color(0f, 0f, 0f, 0.32f) : Color.clear;
+            _historyMenu.gameObject.SetActive(!confirm);
+            _clearConfirm.gameObject.SetActive(confirm);
+            _historyPopup.transform.SetAsLastSibling();
+            _historyPopup.gameObject.SetActive(true);
+        }
+
+        void CloseHistoryPopup(bool refocus)
+        {
+            if (!HistoryPopupOpen) return;
+            _historyPopup.gameObject.SetActive(false);
+            if (refocus) KeepInputFocused();
         }
 
         void BindJumpButton()
@@ -278,7 +418,7 @@ namespace CrazyChat.Overlay
                 var name = labels[i].gameObject.name;
                 labels[i].fontSize = name == "Title"
                     ? 14
-                    : name == "Status" || name == "Empty" || name == "Placeholder" || name == "ImageInfo"
+                    : name == "Status" || name == "Empty" || name == "Placeholder" || name == "ImageInfo" || name == "Detail"
                         ? 12
                         : 13;
             }
@@ -329,6 +469,7 @@ namespace CrazyChat.Overlay
                 return;
             }
 
+            CloseHistoryPopup(false);
             var theme = CurrentTheme;
             _themeSprite = _themeSprite != null ? _themeSprite : Resources.Load<Sprite>(ThemeSpriteResource);
             _controlSprite = _controlSprite != null ? _controlSprite : Resources.Load<Sprite>(ControlSpriteResource);
@@ -339,6 +480,24 @@ namespace CrazyChat.Overlay
                 var image = images[i];
                 if (image == _jumpToLatest || image == _jumpBadge) continue;
                 var name = image.gameObject.name;
+                if (image == _historyPopup)
+                {
+                    image.sprite = null;
+                    continue;
+                }
+                if (image == _historyMenu || image == _clearConfirm)
+                {
+                    image.color = OverlaySkin.ThemeBackground(theme);
+                    image.GetComponent<Outline>().effectColor = OverlaySkin.ThemeDivider(theme);
+                    continue;
+                }
+                if (image.transform.parent == _historyMore.transform)
+                {
+                    image.sprite = OverlaySprites.Circle;
+                    image.type = Image.Type.Simple;
+                    image.color = OverlaySkin.SettingsThemeText(theme);
+                    continue;
+                }
                 if (name == "Icon")
                 {
                     image.color = OverlaySkin.SettingsThemeText(theme);
@@ -354,7 +513,7 @@ namespace CrazyChat.Overlay
                 }
 
                 var toolbarButton = name == "Send" || name == "History" || name == "Close" || name == "ReplyCancel" ||
-                                    name == "ImageRemove";
+                                    name == "ImageRemove" || image == _historyMore;
                 var roundedSurface =
                     name == "ChatCard" || name == "Header" || name == "Body" ||
                     name == "Input" || name == "Bubble" || name == "ReplyBar" || name == "ImageStrip";
@@ -373,8 +532,7 @@ namespace CrazyChat.Overlay
                             ? OverlaySkin.ThemeBackground(theme)
                             : name == "Input" || name == "ReplyBar" || name == "ImageStrip"
                                 ? OverlaySkin.ThemeInputBackground(theme)
-                                : name == "Send" || name == "History" || name == "Close" || name == "ReplyCancel" ||
-                                  name == "ImageRemove"
+                                : toolbarButton
                                     ? Color.clear
                                     : OverlaySkin.ThemeControl(theme);
             }
@@ -384,7 +542,7 @@ namespace CrazyChat.Overlay
             {
                 var name = labels[i].gameObject.name;
                 labels[i].color = name == "Status" || name == "Empty" || name == "Placeholder" ||
-                                  name == "Quote" || name == "ReplyQuote" || name == "ImageInfo"
+                                  name == "Quote" || name == "ReplyQuote" || name == "ImageInfo" || name == "Detail"
                     ? OverlaySkin.ThemeMuted(theme)
                     : OverlaySkin.SettingsThemeText(theme);
             }
@@ -469,6 +627,7 @@ namespace CrazyChat.Overlay
                 if (_friendId != friendId) ReleaseChatImages();
             }
 
+            CloseHistoryPopup(false);
             _friendId = friendId;
             _replyTarget = null;
             ClearStagedImage(false);
@@ -504,6 +663,7 @@ namespace CrazyChat.Overlay
 
         public         void Hide()
         {
+            CloseHistoryPopup(false);
             if (_refocusRoutine != null)
             {
                 StopCoroutine(_refocusRoutine);
@@ -713,6 +873,8 @@ namespace CrazyChat.Overlay
             if (!IsOpen || change == OverlayChatStore.Change.Read ||
                 (friendId != 0 && friendId != _friendId)) return;
 
+            // 来信可以取消清空操作，但不能把焦点从打卡等其他输入框切回聊天。
+            CloseHistoryPopup(false);
             var messages = _chat.Store.GetMessages(_friendId);
             // A cap may evict old rows even when the thread length stays the same.
             var added = change == OverlayChatStore.Change.History ? 0 : 1;
@@ -723,10 +885,13 @@ namespace CrazyChat.Overlay
             {
                 // The store only reports Sent after the outgoing message has been accepted.
                 ClearStagedImage(false);
+            }
+            if (change == OverlayChatStore.Change.Sent || messages.Count == 0)
+            {
                 _replyTarget = null;
                 ApplyComposerLayout();
             }
-            var keepPosition = change != OverlayChatStore.Change.Sent && ReadingHistory;
+            var keepPosition = messages.Count > 0 && change != OverlayChatStore.Change.Sent && ReadingHistory;
             if (keepPosition && change == OverlayChatStore.Change.Received) _newMessageCount++;
             // 只有纯文字追加可以保证旧行和已缓存的图片都没有被淘汰。
             var appended = added != 0 && removed == 0 ? messages[messages.Count - 1] : null;
@@ -928,6 +1093,10 @@ namespace CrazyChat.Overlay
 
         void ApplyLayout()
         {
+            var history = _mode == ChatMode.History;
+            _historyMore.gameObject.SetActive(history);
+            _historyMore.color = Color.clear;
+            _title.rectTransform.offsetMax = new Vector2(-WindowInset - ComposerGap - ToolbarButtonSize * (history ? 2 : 1), 0f);
             ApplyCardSize();
             ApplyComposerLayout();
             if (IsOpen && _view != null && _view.TryGetFollowPosition(_friendId, out var position))
@@ -1221,18 +1390,20 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            if (!ViewerOpen && IsBareTabChord())
+            if (PopupOpen) return;
+            if (IsBareTabChord())
             {
                 ToggleHistory();
                 return;
             }
 
-            if (HasKeyboardFocus && !ViewerOpen && IsPasteChord()) TryPasteImage();
+            if (HasKeyboardFocus && IsPasteChord()) TryPasteImage();
         }
 
         internal void Cancel()
         {
-            if (ViewerOpen) CloseViewer(true);
+            if (HistoryPopupOpen) CloseHistoryPopup(true);
+            else if (ViewerOpen) CloseViewer(true);
             else Hide();
         }
 
@@ -1333,7 +1504,9 @@ namespace CrazyChat.Overlay
             _imageStrip.sizeDelta = new Vector2(-WindowInset * 2f, ImageStripHeight);
         }
 
-        internal bool ViewerOpen => _imageViewer != null && _imageViewer.activeSelf;
+        bool ViewerOpen => _imageViewer != null && _imageViewer.activeSelf;
+        bool HistoryPopupOpen => _historyPopup != null && _historyPopup.gameObject.activeSelf;
+        internal bool PopupOpen => ViewerOpen || HistoryPopupOpen;
 
         void OpenViewer(OverlayChatMessage msg)
         {
@@ -1426,7 +1599,7 @@ namespace CrazyChat.Overlay
             }
 
             var name = IsOpen ? _view.GetFriendName(_friendId) : "聊天";
-            _title.text = Ellipsize(name, 12) + (_mode == ChatMode.History ? " · 历史" : "");
+            _title.text = _mode == ChatMode.History ? Ellipsize(name, 11) + " · 历史" : Ellipsize(name, 12);
             if (!IsOpen)
             {
                 return;
