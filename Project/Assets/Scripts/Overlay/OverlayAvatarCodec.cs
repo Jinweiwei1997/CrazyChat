@@ -10,7 +10,7 @@ namespace CrazyChat.Overlay
     public static class OverlayAvatarCodec
     {
         public const int MaxEdge = 256;
-        public const int MaxBytes = 200 * 1024;
+        public const int MaxBytes = OverlayAvatarRules.MaxBytes;
         public const string FileA = "avatar_presence_a.png";
         public const string FileB = "avatar_presence_b.png";
 

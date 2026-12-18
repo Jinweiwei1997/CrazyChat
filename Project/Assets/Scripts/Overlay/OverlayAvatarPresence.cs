@@ -26,8 +26,7 @@ namespace CrazyChat.Overlay
         int _lastFriendPressFrame = -1;
         float _sendFriendIdleAt;
         readonly Dictionary<ulong, int> _remoteVersion = new Dictionary<ulong, int>();
-        readonly Dictionary<ulong, OverlayAvatarSync.IncomingPair> _incoming =
-            new Dictionary<ulong, OverlayAvatarSync.IncomingPair>();
+        readonly Dictionary<ulong, int> _requestedVersion = new Dictionary<ulong, int>();
         readonly HashSet<ulong> _awaitingVersion = new HashSet<ulong>();
         readonly HashSet<ulong> _resyncOnContact = new HashSet<ulong>();
 
@@ -44,6 +43,7 @@ namespace CrazyChat.Overlay
             if (_interact != null)
             {
                 _interact.Received += OnReceived;
+                _interact.AvatarPairReceived += OnAvatarPairReceived;
                 _interact.SessionFailed += OnSessionFailed;
             }
 
@@ -63,6 +63,7 @@ namespace CrazyChat.Overlay
             if (_interact != null)
             {
                 _interact.Received -= OnReceived;
+                _interact.AvatarPairReceived -= OnAvatarPairReceived;
                 _interact.SessionFailed -= OnSessionFailed;
             }
 
@@ -121,13 +122,13 @@ namespace CrazyChat.Overlay
         {
             _awaitingVersion.Clear();
             _resyncOnContact.Clear();
-            _incoming.Clear();
+            _requestedVersion.Clear();
             _view.VisitPlayingFriends(id => ExchangeVersions(id, restart: true));
         }
 
         void ExchangeVersions(ulong id, bool restart)
         {
-            // 同一条可靠通道按发送顺序处理。旧端忽略 restart，仍按原协议交换版本。
+            // 通知对方清掉中断的请求，让相同版本也可以重新拉取。
             if (restart) SendSync(id, OverlayAvatarSync.Restart);
             if (_view.TryGetChip(id, out var chip) && chip != null && !chip.IsLocal)
                 RequestVersion(id);
@@ -138,21 +139,20 @@ namespace CrazyChat.Overlay
 
         void OnSessionFailed(ulong id)
         {
-            _incoming.Remove(id);
+            _requestedVersion.Remove(id);
             if (_view.IsPresent(id)) _resyncOnContact.Add(id);
         }
 
         bool SendSync(ulong id, string payload)
         {
             if (_interact.TrySend(id, payload)) return true;
-            // 当前消息未入队不代表接收方向断开，保留正在接收的分片。
             if (_view.IsPresent(id)) _resyncOnContact.Add(id);
             return false;
         }
 
         internal void OnDesktopFriendRemoved(ulong steamId)
         {
-            _incoming.Remove(steamId);
+            _requestedVersion.Remove(steamId);
             _awaitingVersion.Remove(steamId);
             _resyncOnContact.Remove(steamId);
             if (!_view.IsPresent(steamId)) _remoteVersion.Remove(steamId);
@@ -249,43 +249,39 @@ namespace CrazyChat.Overlay
             }
         }
 
-        void PushImagesTo(ulong steamId)
+        void PushImagesTo(ulong steamId, int version)
         {
-            if (!LocalEnabled || _interact == null)
-            {
-                return;
-            }
-
             try
             {
-                var bytesA = File.ReadAllBytes(OverlayAvatarCodec.LocalPathA);
-                var bytesB = File.ReadAllBytes(OverlayAvatarCodec.LocalPathB);
-                var ver = _settings.AvatarVersion;
-                if (SendChunks(steamId, 'A', ver, bytesA))
-                    SendChunks(steamId, 'B', ver, bytesB);
+                var a = File.ReadAllBytes(OverlayAvatarCodec.LocalPathA);
+                var b = File.ReadAllBytes(OverlayAvatarCodec.LocalPathB);
+                if (_interact.TrySendAvatarPair(steamId, version, a, b)) return;
             }
             catch (Exception e)
             {
                 Debug.LogWarning("[Overlay] 推送形象失败: " + e.Message);
             }
+
+            if (_view.IsPresent(steamId)) _resyncOnContact.Add(steamId);
         }
 
-        bool SendChunks(ulong steamId, char slot, int version, byte[] png)
+        void OnAvatarPairReceived(ulong fromId, byte[] packet)
         {
-            var list = OverlayAvatarSync.EncodeChunks(slot, version, png);
-            for (var i = 0; i < list.Count; i++)
-            {
-                if (!SendSync(steamId, list[i])) return false;
-            }
-            return true;
+            // 只接受桌上好友当前请求的版本。换图、清空或收进麻袋后丢弃迟到包。
+            if (!_requestedVersion.TryGetValue(fromId, out var requested) ||
+                !_view.TryGetChip(fromId, out var target) || target == null || target.IsLocal ||
+                !OverlayAvatarSync.TryDecodePair(packet, out var version, out var a, out var b) ||
+                version != requested) return;
+
+            _requestedVersion.Remove(fromId);
+            ApplyIncomingPair(fromId, target, version, a, b);
         }
 
         void OnReceived(ulong fromId, string actionId)
         {
             if (actionId == OverlayAvatarSync.Restart)
             {
-                // 只丢弃上次未完成的传输，继续显示已收齐的整对图片。
-                _incoming.Remove(fromId);
+                _requestedVersion.Remove(fromId);
                 _resyncOnContact.Remove(fromId);
                 return;
             }
@@ -297,68 +293,34 @@ namespace CrazyChat.Overlay
                 return;
             }
 
-            // 旧端复用版本号时，图片和版本通知必须相邻。按键等无关消息不能确认换图。
-            var isChunk = OverlayAvatarSync.TryDecodeChunk(actionId, out var slot, out var ver, out var index,
-                out var total, out var piece);
-            if (_incoming.TryGetValue(fromId, out var pair) &&
-                (pair.Complete || (!isChunk && _remoteVersion.TryGetValue(fromId, out var cached) && pair.Version == cached)))
-            {
-                _incoming.Remove(fromId);
-                pair = null;
-            }
-
             if (OverlayAvatarSync.TryDecodeRequest(actionId, out var requested))
             {
-                // r|0 查询版本，r|正数 只传对应的两张图，避免版本通知和图片相互触发重发。
-                if (requested > 0 && requested == LocalVersion) PushImagesTo(fromId);
+                // 0 查询版本，正数只返回对应版本的整对 PNG。
+                if (requested > 0 && requested == LocalVersion) PushImagesTo(fromId, requested);
                 else SendSync(fromId, OverlayAvatarSync.EncodeVersion(LocalVersion));
                 return;
             }
 
-            if (!isChunk)
+            var pressed = OverlayAvatarSync.TryDecodePresence(actionId, out var active) && active;
+            var failed = _resyncOnContact.Contains(fromId);
+            if (failed || (pressed && _awaitingVersion.Contains(fromId)))
             {
-                var pressed = OverlayAvatarSync.TryDecodePresence(actionId, out var active) && active;
-                var failed = _resyncOnContact.Contains(fromId);
-                if (failed || (pressed && _awaitingVersion.Contains(fromId)))
-                {
-                    // 非同步消息证明对方已恢复通信。只补一次，避免发送失败时每次按键都重发。
-                    if (_view.IsPresent(fromId)) ExchangeVersions(fromId, restart: failed);
-                    _awaitingVersion.Remove(fromId);
-                    _resyncOnContact.Remove(fromId);
-                }
-                if (pressed && _view.TryGetChip(fromId, out var chip) && chip != null && !chip.IsLocal)
-                    chip.PlayFriendPress();
-                return;
+                // 非同步消息证明对方已恢复通信。只补一次，避免发送失败时每次按键都重发。
+                if (_view.IsPresent(fromId)) ExchangeVersions(fromId, restart: failed);
+                _awaitingVersion.Remove(fromId);
+                _resyncOnContact.Remove(fromId);
             }
-
-            const int maxEncodedChars = (OverlayAvatarCodec.MaxBytes + 2) / 3 * 4;
-            if (total > (maxEncodedChars + OverlayAvatarSync.ChunkChars - 1) / OverlayAvatarSync.ChunkChars) return;
-            if (!_view.TryGetChip(fromId, out var target) || target == null || target.IsLocal) return;
-
-            if (_remoteVersion.TryGetValue(fromId, out var applied) && applied == 0 && pair?.Version != ver)
-                return;
-            if (pair != null && ver < pair.Version && pair.Version > applied) return;
-            if (pair == null || ver != pair.Version)
-                _incoming[fromId] = pair = new OverlayAvatarSync.IncomingPair(ver);
-            pair.Add(slot, index, total, piece);
-            if (!pair.Complete || (!pair.Announced && ver <= applied)) return;
-            _incoming.Remove(fromId);
-            ApplyIncomingPair(fromId, target, pair);
+            if (pressed && _view.TryGetChip(fromId, out var chip) && chip != null && !chip.IsLocal)
+                chip.PlayFriendPress();
         }
 
-        void ApplyIncomingPair(ulong fromId, FriendAvatarChip target, OverlayAvatarSync.IncomingPair pair)
+        void ApplyIncomingPair(ulong fromId, FriendAvatarChip target, int version, byte[] a, byte[] b)
         {
-            if (!pair.TryAssemblePair(out var a, out var b))
-            {
-                Debug.LogWarning($"[AvatarSync] friend=...{fromId % 1000000:D6} assembleFailed version={pair.Version}");
-                return;
-            }
-
             var idle = OverlayAvatarCodec.LoadSprite(a);
             var activeSprite = OverlayAvatarCodec.LoadSprite(b);
             if (idle == null || activeSprite == null)
             {
-                Debug.LogWarning($"[AvatarSync] friend=...{fromId % 1000000:D6} decodeFailed version={pair.Version}");
+                Debug.LogWarning($"[AvatarSync] friend=...{fromId % 1000000:D6} decodeFailed version={version}");
                 DestroySprite(ref idle);
                 DestroySprite(ref activeSprite);
                 return;
@@ -366,24 +328,23 @@ namespace CrazyChat.Overlay
 
             // 缓存写入失败也能展示本次收到的整对图片，但下次上桌不能复用旧文件。
             if (OverlayAvatarCodec.TryCachePair(fromId, a, b))
-                _remoteVersion[fromId] = pair.Version;
+                _remoteVersion[fromId] = version;
             else
             {
                 _remoteVersion.Remove(fromId);
-                Debug.LogWarning($"[AvatarSync] friend=...{fromId % 1000000:D6} cacheFailed version={pair.Version}");
+                Debug.LogWarning($"[AvatarSync] friend=...{fromId % 1000000:D6} cacheFailed version={version}");
             }
             target.SetPresenceSprites(idle, activeSprite, true);
-            Debug.Log($"[AvatarSync] friend=...{fromId % 1000000:D6} applied={pair.Version}");
+            Debug.Log($"[AvatarSync] friend=...{fromId % 1000000:D6} applied={version}");
         }
 
         void OnRemoteVersion(ulong id, int version)
         {
-            if (version < 0) return;
             var onDesk = _view.TryGetChip(id, out var chip) && chip != null && !chip.IsLocal;
             if (version == 0)
             {
-                _incoming.Remove(id);
-                _remoteVersion[id] = 0;
+                _requestedVersion.Remove(id);
+                _remoteVersion.Remove(id);
                 if (onDesk) chip.ClearPresenceSprites();
                 OverlayAvatarCodec.DeleteQuiet(OverlayAvatarCodec.CachePath(id, true));
                 OverlayAvatarCodec.DeleteQuiet(OverlayAvatarCodec.CachePath(id, false));
@@ -392,29 +353,16 @@ namespace CrazyChat.Overlay
 
             if (!onDesk)
             {
+                _requestedVersion.Remove(id);
                 _remoteVersion.Remove(id);
                 return;
             }
 
-            _remoteVersion.TryGetValue(id, out var have);
-            if (_incoming.TryGetValue(id, out var pair))
-            {
-                // 旧端主动换图先发分片，最后才报版本。
-                if (pair.Complete && version == pair.Version)
-                {
-                    _incoming.Remove(id);
-                    ApplyIncomingPair(id, chip, pair);
-                    return;
-                }
-                // 旧端可能在图片前重复报版本。若中途断在分片里，新的同号通知可以重新拉取。
-                if (pair.Announced && version == pair.Version && !pair.HasChunks) return;
-                if (pair.Version > have && version < pair.Version) return;
-            }
-
-            // 旧端回复查询时先报版本再附图。同号也接收随包图片，但不主动重传。
-            _incoming[id] = new OverlayAvatarSync.IncomingPair(version, announced: true);
-            if (version != have && !SendSync(id, OverlayAvatarSync.EncodeRequest(version)))
-                _incoming.Remove(id);
+            if (_requestedVersion.TryGetValue(id, out var pending) && pending == version) return;
+            _requestedVersion.Remove(id);
+            if (_remoteVersion.TryGetValue(id, out var have) && have == version) return;
+            if (SendSync(id, OverlayAvatarSync.EncodeRequest(version)))
+                _requestedVersion[id] = version;
         }
 
         void ApplyRemoteChip(ulong id)

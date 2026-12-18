@@ -18,11 +18,12 @@ namespace CrazyChat.Overlay.Interact
     public sealed class OverlayInteractService : MonoBehaviour
     {
         const int Channel = 2;
-        // Includes the 12,000-character A/B image chunks and their protocol headers.
+        // 普通互动保留文本上限，整对 PNG 单独限制大小。
         const int MaxPayloadBytes = 16384;
         const string Prefix = "IX1|";
 
         public event Action<ulong, string> Received;
+        internal event Action<ulong, byte[]> AvatarPairReceived;
         internal event Action<ulong> SessionFailed;
 
         readonly IntPtr[] _receiveBuffer = new IntPtr[8];
@@ -109,24 +110,31 @@ namespace CrazyChat.Overlay.Interact
 
         public void Send(ulong friendId, string actionId) => TrySend(friendId, actionId);
 
-        // 成功只表示 Steam 接受了消息，之后仍可能收到会话失败回调。
         internal bool TrySend(ulong friendId, string actionId)
         {
-            if (friendId == 0 || PlayingFriendsService.IsTestFriend(friendId) || string.IsNullOrEmpty(actionId))
-            {
-                return false;
-            }
+            if (string.IsNullOrEmpty(actionId)) return false;
+            var bytes = Encoding.UTF8.GetBytes(Prefix + actionId);
+            if (bytes.Length > MaxPayloadBytes) return false;
+            var logFailure = actionId.StartsWith("ab|", StringComparison.Ordinal) &&
+                             !actionId.StartsWith(OverlayAvatarSync.PresencePrefix, StringComparison.Ordinal);
+            return TrySendPacket(friendId, bytes, logFailure);
+        }
 
+        internal bool TrySendAvatarPair(ulong friendId, int version, byte[] a, byte[] b)
+        {
+            var packet = OverlayAvatarSync.EncodePair(version, a, b);
+            return packet != null && TrySendPacket(friendId, packet, logFailure: true);
+        }
+
+        // 成功只表示 Steam 接受了消息，之后仍可能收到会话失败回调。
+        static bool TrySendPacket(ulong friendId, byte[] bytes, bool logFailure)
+        {
 #if !DISABLESTEAMWORKS
-            if (!OverlayCloudFiles.IsCurrentAccount)
-            {
+            if (friendId == 0 || PlayingFriendsService.IsTestFriend(friendId) || !OverlayCloudFiles.IsCurrentAccount)
                 return false;
-            }
 
             var identity = new SteamNetworkingIdentity();
             identity.SetSteamID64(friendId);
-            var bytes = Encoding.UTF8.GetBytes(Prefix + actionId);
-            if (bytes.Length > MaxPayloadBytes) return false;
             var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
             {
@@ -137,8 +145,7 @@ namespace CrazyChat.Overlay.Interact
                     Constants.k_nSteamNetworkingSend_Reliable | Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession,
                     Channel);
                 if (result == EResult.k_EResultOK) return true;
-                if (actionId.StartsWith("ab|", StringComparison.Ordinal) &&
-                    !actionId.StartsWith(OverlayAvatarSync.PresencePrefix, StringComparison.Ordinal))
+                if (logFailure)
                     Debug.LogWarning($"[AvatarSync] friend=...{friendId % 1000000:D6} sendFailed={result}");
                 return false;
             }
@@ -205,12 +212,7 @@ namespace CrazyChat.Overlay.Interact
                     {
                         continue;
                     }
-                    var actionId = Decode(message.m_pData, message.m_cbSize);
-
-                    if (!string.IsNullOrEmpty(actionId))
-                    {
-                        Received?.Invoke(friendId, actionId);
-                    }
+                    ReceivePacket(friendId, message.m_pData, message.m_cbSize);
                 }
                 finally
                 {
@@ -219,17 +221,31 @@ namespace CrazyChat.Overlay.Interact
             }
         }
 
-        static string Decode(IntPtr data, int size)
+        void ReceivePacket(ulong friendId, IntPtr data, int size)
         {
-            if (data == IntPtr.Zero || size <= Prefix.Length || size > MaxPayloadBytes)
-            {
-                return null;
-            }
+            if (data == IntPtr.Zero || size <= Prefix.Length || size > OverlayAvatarSync.MaxPairBytes) return;
+            var isPair = HasPrefix(data, size, OverlayAvatarSync.PairPrefix);
+            if (!isPair && size > MaxPayloadBytes) return;
 
             var bytes = new byte[size];
             Marshal.Copy(data, bytes, 0, size);
+            if (isPair)
+            {
+                AvatarPairReceived?.Invoke(friendId, bytes);
+                return;
+            }
+
             var raw = Encoding.UTF8.GetString(bytes);
-            return raw.StartsWith(Prefix, StringComparison.Ordinal) ? raw.Substring(Prefix.Length) : null;
+            if (raw.StartsWith(Prefix, StringComparison.Ordinal))
+                Received?.Invoke(friendId, raw.Substring(Prefix.Length));
+        }
+
+        static bool HasPrefix(IntPtr data, int size, string prefix)
+        {
+            if (size < prefix.Length) return false;
+            for (var i = 0; i < prefix.Length; i++)
+                if (Marshal.ReadByte(data, i) != prefix[i]) return false;
+            return true;
         }
 #endif
     }

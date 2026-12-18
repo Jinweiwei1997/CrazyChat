@@ -4,6 +4,8 @@ namespace CrazyChat.Overlay
 {
     public static class OverlayAvatarRules
     {
+        public const int MaxBytes = 200 * 1024;
+
         public static bool FilesReady(string pathA, string pathB)
         {
             return File.Exists(pathA) && File.Exists(pathB)

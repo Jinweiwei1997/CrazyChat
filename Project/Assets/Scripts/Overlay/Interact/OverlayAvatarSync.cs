@@ -1,11 +1,12 @@
 using System;
-using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Text;
 
 namespace CrazyChat.Overlay.Interact
 {
     /// <summary>
-    /// Channel-2 payloads for A/B presence (IX1| body without prefix).
+    /// 通道 2 的 A/B 形象协议。文本由互动服务加 IX1|，二进制包自带完整前缀。
     /// </summary>
     public static class OverlayAvatarSync
     {
@@ -13,42 +14,10 @@ namespace CrazyChat.Overlay.Interact
         public const string VersionPrefix = "ab|v|";
         public const string RequestPrefix = "ab|r|";
         public const string Restart = "ab|restart";
-        public const string ChunkPrefix = "ab|c|";
-        public const int ChunkChars = 12000;
-
-        // 每位好友只组装一个版本。两个槽位都收齐之前，旧形象继续显示。
-        internal sealed class IncomingPair
-        {
-            public readonly int Version;
-            public readonly bool Announced;
-            readonly Dictionary<int, string> _a = new Dictionary<int, string>();
-            readonly Dictionary<int, string> _b = new Dictionary<int, string>();
-            int _totalA;
-            int _totalB;
-
-            public IncomingPair(int version, bool announced = false)
-            {
-                Version = version;
-                Announced = announced;
-            }
-
-            public bool HasChunks => _a.Count > 0 || _b.Count > 0;
-            public bool Complete => _totalA > 0 && _totalB > 0 && _a.Count == _totalA && _b.Count == _totalB;
-
-            public void Add(char slot, int index, int total, string piece)
-            {
-                var map = slot == 'A' ? _a : _b;
-                if (slot == 'A') _totalA = total;
-                else _totalB = total;
-                map[index] = piece;
-            }
-
-            public bool TryAssemblePair(out byte[] a, out byte[] b)
-            {
-                b = null;
-                return TryAssemble(_a, _totalA, out a) && TryAssemble(_b, _totalB, out b);
-            }
-        }
+        internal const string PairPrefix = "IX1|ab|b|";
+        static readonly byte[] PairMagic = Encoding.ASCII.GetBytes(PairPrefix);
+        static readonly int PairHeaderBytes = PairMagic.Length + 3 * sizeof(int);
+        internal static readonly int MaxPairBytes = PairHeaderBytes + 2 * OverlayAvatarRules.MaxBytes;
 
         public static string EncodePresence(bool active)
         {
@@ -67,124 +36,67 @@ namespace CrazyChat.Overlay.Interact
             return true;
         }
 
-        public static string EncodeVersion(int version)
-        {
-            return VersionPrefix + version;
-        }
+        public static string EncodeVersion(int version) => VersionPrefix + version;
 
-        public static bool TryDecodeVersion(string actionId, out int version)
-        {
-            version = 0;
-            if (string.IsNullOrEmpty(actionId) || !actionId.StartsWith(VersionPrefix, StringComparison.Ordinal))
-            {
-                return false;
-            }
+        public static bool TryDecodeVersion(string actionId, out int version) =>
+            TryDecodeNumber(actionId, VersionPrefix, out version);
 
-            return int.TryParse(actionId.Substring(VersionPrefix.Length), out version);
-        }
+        public static string EncodeRequest(int version) => RequestPrefix + version;
 
-        public static string EncodeRequest(int version)
-        {
-            return RequestPrefix + version;
-        }
+        public static bool TryDecodeRequest(string actionId, out int version) =>
+            TryDecodeNumber(actionId, RequestPrefix, out version);
 
-        public static bool TryDecodeRequest(string actionId, out int version)
+        static bool TryDecodeNumber(string actionId, string prefix, out int version)
         {
             version = 0;
-            if (string.IsNullOrEmpty(actionId) || !actionId.StartsWith(RequestPrefix, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            return int.TryParse(actionId.Substring(RequestPrefix.Length), out version);
+            return actionId != null && actionId.StartsWith(prefix, StringComparison.Ordinal) &&
+                   int.TryParse(actionId.Substring(prefix.Length), NumberStyles.None,
+                       CultureInfo.InvariantCulture, out version);
         }
 
-        public static List<string> EncodeChunks(char slot, int version, byte[] png)
+        // IX1|ab|b| + 小端 int32 版本、A 长度、B 长度 + 两张原始 PNG。
+        internal static byte[] EncodePair(int version, byte[] a, byte[] b)
         {
-            var list = new List<string>();
-            if (png == null || png.Length == 0)
-            {
-                return list;
-            }
+            if (version <= 0 || a == null || b == null || !ValidLength(a.Length) || !ValidLength(b.Length))
+                return null;
 
-            var b64 = Convert.ToBase64String(png);
-            var total = (b64.Length + ChunkChars - 1) / ChunkChars;
-            if (total <= 0)
+            var packet = new byte[PairHeaderBytes + a.Length + b.Length];
+            using (var writer = new BinaryWriter(new MemoryStream(packet)))
             {
-                total = 1;
+                writer.Write(PairMagic);
+                writer.Write(version);
+                writer.Write(a.Length);
+                writer.Write(b.Length);
+                writer.Write(a);
+                writer.Write(b);
             }
-
-            for (var i = 0; i < total; i++)
-            {
-                var start = i * ChunkChars;
-                var len = Math.Min(ChunkChars, b64.Length - start);
-                var piece = b64.Substring(start, len);
-                list.Add(ChunkPrefix + slot + "|" + version + "|" + i + "|" + total + "|" + piece);
-            }
-
-            return list;
+            return packet;
         }
 
-        public static bool TryDecodeChunk(string actionId, out char slot, out int version, out int index,
-            out int total, out string b64Piece)
+        internal static bool TryDecodePair(byte[] packet, out int version, out byte[] a, out byte[] b)
         {
-            slot = 'A';
             version = 0;
-            index = 0;
-            total = 0;
-            b64Piece = null;
-            if (string.IsNullOrEmpty(actionId) || !actionId.StartsWith(ChunkPrefix, StringComparison.Ordinal))
-            {
-                return false;
-            }
+            a = b = null;
+            if (packet == null || packet.Length <= PairHeaderBytes || packet.Length > MaxPairBytes) return false;
+            for (var i = 0; i < PairMagic.Length; i++)
+                if (packet[i] != PairMagic[i]) return false;
 
-            var raw = actionId.Substring(ChunkPrefix.Length);
-            var parts = raw.Split(new[] { '|' }, 5);
-            if (parts.Length < 5 || parts[0].Length != 1)
+            using (var reader = new BinaryReader(new MemoryStream(packet, false)))
             {
-                return false;
-            }
+                reader.BaseStream.Position = PairMagic.Length;
+                var ver = reader.ReadInt32();
+                var sizeA = reader.ReadInt32();
+                var sizeB = reader.ReadInt32();
+                if (ver <= 0 || !ValidLength(sizeA) || !ValidLength(sizeB) ||
+                    PairHeaderBytes + sizeA + sizeB != packet.Length) return false;
 
-            slot = char.ToUpperInvariant(parts[0][0]);
-            if (!int.TryParse(parts[1], out version) || !int.TryParse(parts[2], out index) ||
-                !int.TryParse(parts[3], out total))
-            {
-                return false;
-            }
-
-            b64Piece = parts[4];
-            return (slot == 'A' || slot == 'B') && version > 0 && index >= 0 && index < total &&
-                   b64Piece.Length > 0 && b64Piece.Length <= ChunkChars;
-        }
-
-        public static bool TryAssemble(Dictionary<int, string> parts, int total, out byte[] png)
-        {
-            png = null;
-            if (parts == null || total <= 0 || parts.Count < total)
-            {
-                return false;
-            }
-
-            var sb = new StringBuilder(total * ChunkChars);
-            for (var i = 0; i < total; i++)
-            {
-                if (!parts.TryGetValue(i, out var piece))
-                {
-                    return false;
-                }
-
-                sb.Append(piece);
-            }
-
-            try
-            {
-                png = Convert.FromBase64String(sb.ToString());
-                return png != null && png.Length > 0;
-            }
-            catch (FormatException)
-            {
-                return false;
+                version = ver;
+                a = reader.ReadBytes(sizeA);
+                b = reader.ReadBytes(sizeB);
+                return true;
             }
         }
+
+        static bool ValidLength(int size) => size > 0 && size <= OverlayAvatarRules.MaxBytes;
     }
 }
