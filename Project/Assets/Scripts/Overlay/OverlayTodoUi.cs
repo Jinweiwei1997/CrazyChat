@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -16,19 +15,9 @@ namespace CrazyChat.Overlay
         const string ControlSpriteResource = "Overlay/UI/control_rect";
         const string CloseIconResource = "Overlay/UI/codicon_close";
         const string EditIconResource = "Overlay/UI/codicon_edit";
-        const string CheckinSuccessSheetResource = "Overlay/UI/checkin_success_sheet";
-        internal const float CheckinKnob = 25.9f;
+        const string CheckIconResource = "Overlay/UI/codicon_check_bold";
         const float CheckinRestVisual = 16f;
         const float CheckinRestHit = 28f;
-        const int CheckinSuccessColumns = 10;
-        const int CheckinSuccessRows = 9;
-        const int CheckinSuccessFrames = 90;
-        const int CheckinTickStartFrame = 20;
-        const int CheckinTickEndFrame = 69;
-        const int CheckinDoneFrame = 40;
-        const float CheckinSuccessFps = 45f;
-        const float CheckinSuccessSeconds =
-            (CheckinTickEndFrame - CheckinTickStartFrame + 1) / CheckinSuccessFps;
         FriendOverlayView _view;
         RectTransform _card;
         Image _cardImage;
@@ -49,27 +38,24 @@ namespace CrazyChat.Overlay
         DateTime _date;
         FriendAvatarChip _previewChip;
         RectTransform _checkBar;
-        Image _checkTrack;
-        Image _checkKnob;
+        Image _checkRing;
+        Image _checkBadge;
+        Image _checkTick;
+        RectTransform _checkBurst;
+        readonly Image[] _checkRays = new Image[8];
+        // 每两个关键帧之间使用 CSS ease-in-out 的贝塞尔曲线。
+        static readonly AnimationCurve CheckinEase = new AnimationCurve(
+            new Keyframe(0f, 0f, 0f, 0f, 0f, 0.42f) { weightedMode = WeightedMode.Out },
+            new Keyframe(1f, 1f, 0f, 0f, 0.42f, 0f) { weightedMode = WeightedMode.In });
         RectTransform _checkHintRoot;
         Image _checkHintBg;
         Text _checkHint;
         RectTransform _checkEditor;
         InputField _checkInput;
-        float _checkSlide;
-        float _checkSlideVelocity;
-        bool _checkHover;
-        RawImage _checkSuccess;
+        bool _checkPressed;
+        float _checkPressAmount;
         float _checkSuccessStarted = float.NegativeInfinity;
-        RectTransform _checkRest;
-        Image _checkRing;
-        Image _checkTickShort;
-        Image _checkTickLong;
-        CanvasGroup _checkTrackGroup;
-        CanvasGroup _checkRestGroup;
         RectTransform _checkEditRt;
-        float _checkExpand;
-        float _checkExpandVelocity;
         static Sprite _checkRingSprite;
 
         public bool IsEditingCheckin => _checkEditor != null && _checkEditor.gameObject.activeSelf;
@@ -317,12 +303,7 @@ namespace CrazyChat.Overlay
 
         void BuildCheckin(Transform chrome)
         {
-            var chipW = _view.Config != null ? _view.Config.chipSize : 128f;
-            const float trackH = 22f;
-            const float knob = CheckinKnob;
             const float editHit = 24f;
-            const float gap = 2f;
-            var trackW = Mathf.Max(48f, chipW - editHit - gap);
 
             _checkBar = Rect("CheckinBar", chrome);
             _checkBar.anchorMin = _checkBar.anchorMax = Vector2.zero;
@@ -332,71 +313,35 @@ namespace CrazyChat.Overlay
             Stretch((RectTransform)hit.transform);
             hit.onClick.AddListener(CompleteCheckin);
 
-            var toggle = ButtonRect("CheckinSwitch", _checkBar, "");
-            toggle.onClick.RemoveAllListeners();
-            var rt = (RectTransform)toggle.transform;
-            rt.anchorMin = rt.anchorMax = new Vector2(0f, 0.5f);
-            rt.pivot = new Vector2(0f, 0.5f);
-            rt.anchoredPosition = Vector2.zero;
-            rt.sizeDelta = new Vector2(trackW, trackH);
+            // 只从命中区内的左键按下开始收缩，是否打卡仍由 Button.onClick 决定。
+            var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+            down.callback.AddListener(data =>
+            {
+                if (data is PointerEventData pointer && pointer.button == PointerEventData.InputButton.Left)
+                    _checkPressed = CanCompleteCheckin();
+            });
+            hit.gameObject.AddComponent<EventTrigger>().triggers.Add(down);
 
-            _checkTrack = ImageRect("Track", rt, Color.red, OverlaySprites.RoundedRect);
-            _checkTrack.raycastTarget = false;
-            _checkTrack.rectTransform.anchorMin = Vector2.zero;
-            _checkTrack.rectTransform.anchorMax = Vector2.one;
-            _checkTrack.rectTransform.offsetMin = Vector2.zero;
-            _checkTrack.rectTransform.offsetMax = Vector2.zero;
-            var rim = ImageRect("Rim", _checkTrack.transform, new Color(1f, 1f, 1f, 0.28f), OverlaySprites.RoundedRect);
-            rim.raycastTarget = false;
-            rim.rectTransform.anchorMin = Vector2.zero;
-            rim.rectTransform.anchorMax = Vector2.one;
-            rim.rectTransform.offsetMin = new Vector2(2f, 2f);
-            rim.rectTransform.offsetMax = new Vector2(-2f, -2f);
-            _checkTrack.enabled = false;
-            rim.enabled = false;
+            _checkRing = CheckinImage("Ring", _checkBar, CheckinRingSprite(), CheckinRestVisual);
+            _checkBadge = CheckinImage("Done", _checkBar, OverlaySprites.Circle, CheckinRestVisual);
+            _checkTick = CheckinImage("Tick", _checkBadge.transform, Resources.Load<Sprite>(CheckIconResource), 12f);
 
-            _checkKnob = ImageRect("Knob", _checkTrack.transform, Color.white, OverlaySprites.ScallopBadge);
-            _checkKnob.type = Image.Type.Simple;
-            _checkKnob.raycastTarget = true;
-            _checkKnob.rectTransform.sizeDelta = new Vector2(knob, knob);
-            var successRoot = Rect("SuccessBadge", _checkTrack.transform);
-            successRoot.sizeDelta = new Vector2(knob * 1.3f, knob * 1.3f);
-            _checkSuccess = successRoot.gameObject.AddComponent<RawImage>();
-            _checkSuccess.texture = Resources.Load<Texture2D>(CheckinSuccessSheetResource);
-            _checkSuccess.color = Color.white;
-            _checkSuccess.raycastTarget = false;
-            _checkSuccess.gameObject.SetActive(false);
-            SetCheckinSuccessFrame(0);
-
-            toggle.onClick.AddListener(CompleteCheckin);
-            _checkTrackGroup = toggle.gameObject.AddComponent<CanvasGroup>();
-            _checkTrackGroup.alpha = 0f;
-            _checkTrackGroup.interactable = false;
-            _checkTrackGroup.blocksRaycasts = false;
-
-            _checkRest = Rect("Rest", _checkBar);
-            _checkRest.anchorMin = _checkRest.anchorMax = new Vector2(0.5f, 0.5f);
-            _checkRest.pivot = new Vector2(0.5f, 0.5f);
-            _checkRest.sizeDelta = new Vector2(CheckinRestVisual, CheckinRestVisual);
-            _checkRing = ImageRect("Ring", _checkRest, Color.white, CheckinRingSprite());
-            _checkRing.type = Image.Type.Simple;
-            _checkRing.raycastTarget = false;
-            _checkRing.rectTransform.anchorMin = _checkRing.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-            _checkRing.rectTransform.sizeDelta = new Vector2(CheckinRestVisual, CheckinRestVisual);
-            var tick = Rect("Tick", _checkRest);
-            tick.anchorMin = tick.anchorMax = new Vector2(0.5f, 0.5f);
-            tick.sizeDelta = new Vector2(CheckinRestVisual, CheckinRestVisual);
-            _checkTickShort = CheckinTickStroke(tick, new Vector2(2.2f, 6f), new Vector2(-1.9f, -0.7f), 40f);
-            _checkTickLong = CheckinTickStroke(tick, new Vector2(2.2f, 9f), new Vector2(3.3f, 0f), -48f);
-            _checkRestGroup = _checkRest.gameObject.AddComponent<CanvasGroup>();
-            _checkRestGroup.blocksRaycasts = false;
-            _checkRestGroup.interactable = false;
+            _checkBurst = Rect("Burst", _checkBar);
+            for (var i = 0; i < _checkRays.Length; i++)
+            {
+                var ray = ImageRect("Ray", _checkBurst, Color.white);
+                ray.raycastTarget = false;
+                var rt = ray.rectTransform;
+                rt.localRotation = Quaternion.Euler(0f, 0f, i * 360f / _checkRays.Length);
+                rt.sizeDelta = new Vector2(1.6f, 2.5f);
+                _checkRays[i] = ray;
+            }
 
             var edit = ButtonRect("Edit", _checkBar, "");
             _checkEditRt = (RectTransform)edit.transform;
             _checkEditRt.anchorMin = _checkEditRt.anchorMax = new Vector2(1f, 0.5f);
-            _checkEditRt.pivot = new Vector2(1f, 0.5f);
-            _checkEditRt.anchoredPosition = Vector2.zero;
+            _checkEditRt.pivot = new Vector2(0f, 0.5f);
+            _checkEditRt.anchoredPosition = new Vector2(10f, 0f);
             _checkEditRt.sizeDelta = new Vector2(editHit, editHit);
             _checkEditRt.gameObject.SetActive(false);
             var pencil = ImageRect("Pencil", edit.transform, Color.white, Resources.Load<Sprite>(EditIconResource));
@@ -423,8 +368,6 @@ namespace CrazyChat.Overlay
             _checkHint.rectTransform.offsetMax = new Vector2(-6f, 0f);
             _checkHintRoot.gameObject.SetActive(false);
 
-
-
             _checkEditor = ImageRect("CheckinEditor", transform, OverlaySkin.ThemeBackground(1)).rectTransform;
             _checkEditor.anchorMin = _checkEditor.anchorMax = Vector2.zero;
             _checkEditor.sizeDelta = new Vector2(240f, 40f);
@@ -446,15 +389,22 @@ namespace CrazyChat.Overlay
             confirm.onClick.AddListener(SaveCheckinEdit);
             StyleButton(confirm);
             _checkEditor.gameObject.SetActive(false);
-            _checkSlide = 0f;
-            var already = !_view.Settings.TestMode && _view.Settings.Checkin.IsComplete(DateTime.Now);
-            _checkRing.gameObject.SetActive(!already);
-            _checkTickShort.transform.parent.gameObject.SetActive(already);
+            var done = !_view.Settings.TestMode && _view.Settings.Checkin.IsComplete(DateTime.Now);
+            UpdateCheckinMark(done, false, float.PositiveInfinity);
+        }
+
+        static Image CheckinImage(string name, Transform parent, Sprite sprite, float size)
+        {
+            var image = ImageRect(name, parent, Color.white, sprite);
+            image.type = Image.Type.Simple;
+            image.raycastTarget = false;
+            image.rectTransform.sizeDelta = Vector2.one * size;
+            return image;
         }
 
         bool CanCompleteCheckin()
         {
-            if (Time.unscaledTime - _checkSuccessStarted < CheckinSuccessSeconds) return false;
+            if (Time.unscaledTime - _checkSuccessStarted < OverlayConfig.CheckinSuccessSeconds) return false;
             if (_view == null || _view.Settings == null || !_view.Settings.ShowCheckin || IsEditingCheckin)
                 return false;
             if (_view.Settings.TestMode) return true;
@@ -465,23 +415,82 @@ namespace CrazyChat.Overlay
         {
             if (!CanCompleteCheckin()) return;
             _view.ClaimInteractionFocus();
-            _checkSlideVelocity = 0f;
+            _checkPressed = false;
             _checkSuccessStarted = Time.unscaledTime;
+            var theme = _view.Settings.SettingsTheme;
+            var colorful = UnityEngine.Random.value < OverlayConfig.CheckinColorfulChance;
+            var green = OverlaySkin.CheckinSuccess(theme);
+            for (var i = 0; i < _checkRays.Length; i++)
+                _checkRays[i].color = colorful ? OverlaySkin.CheckinRayColor(theme, i) : green;
             if (!_view.Settings.TestMode)
                 _view.Settings.CompleteTodo(_view.Settings.Checkin);
         }
 
-        void SetCheckinSuccessFrame(int frame)
+        void UpdateCheckinMark(bool done, bool overMark, float elapsed)
         {
-            if (_checkSuccess == null) return;
-            frame = Mathf.Clamp(frame, 0, CheckinSuccessFrames - 1);
-            var column = frame % CheckinSuccessColumns;
-            var row = frame / CheckinSuccessColumns;
-            _checkSuccess.uvRect = new Rect(
-                column / (float)CheckinSuccessColumns,
-                1f - (row + 1f) / CheckinSuccessRows,
-                1f / CheckinSuccessColumns,
-                1f / CheckinSuccessRows);
+            var theme = _view.Settings.SettingsTheme;
+            var playing = elapsed < OverlayConfig.CheckinSuccessSeconds;
+            var checkedIn = done || playing;
+            _checkRing.enabled = !checkedIn;
+            _checkBadge.gameObject.SetActive(checkedIn);
+            _checkBurst.gameObject.SetActive(playing);
+
+            if (_checkPressed && (!overMark || !TransparentOverlayWindow.IsPrimaryPointerDown))
+                _checkPressed = false;
+
+            if (!checkedIn)
+            {
+                _checkPressAmount = Mathf.MoveTowards(_checkPressAmount, _checkPressed ? 1f : 0f, Time.unscaledDeltaTime / 0.09f);
+                _checkRing.rectTransform.localScale = Vector3.one * Mathf.Lerp(1f, 0.88f, _checkPressAmount);
+                var ring = OverlaySkin.ThemeMuted(theme);
+                ring.a = overMark ? Mathf.Lerp(1f, 0.72f, _checkPressAmount) : 0.62f;
+                _checkRing.color = ring;
+                return;
+            }
+
+            // 圆勾独立淡入，保持在原位。
+            _checkPressAmount = 0f;
+            var t = Mathf.Clamp01(elapsed / OverlayConfig.CheckinSuccessSeconds);
+            var green = OverlaySkin.CheckinSuccess(theme);
+            var tick = OverlaySkin.ContrastText(green);
+            green.a = tick.a = Mathf.SmoothStep(0f, 1f, t / 0.22f);
+            _checkBadge.color = green;
+            _checkTick.color = tick;
+            var tilt = t < 0.4f ? Mathf.Sin(Mathf.PI * t / 0.4f) : 0f;
+            _checkTick.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -12f * tilt);
+            if (!playing) return;
+
+            var straight = CheckinRayFrame(t, false);
+            var diagonal = CheckinRayFrame(t, true);
+            for (var i = 0; i < _checkRays.Length; i++)
+            {
+                var ray = _checkRays[i];
+                var frame = i % 2 == 0 ? straight : diagonal;
+                var rt = ray.rectTransform;
+                rt.anchoredPosition = rt.localRotation * Vector3.up * frame.x;
+                rt.localScale = new Vector3(1f, frame.y, 1f);
+                var color = ray.color;
+                color.a = frame.z;
+                ray.color = color;
+            }
+        }
+
+        // (距圆心的像素数，径向长度倍数，不透明度)。横竖线在 1/4 处最亮，斜线在 1/2 处最亮。
+        static Vector3 CheckinRayFrame(float t, bool diagonal)
+        {
+            var quarter = diagonal ? new Vector3(12f, 1.5f, 0.5f) : new Vector3(12f, 2f, 1f);
+            var threeQuarters = diagonal ? new Vector3(13f, 1f, 0.05f) : new Vector3(13f, 1.5f, 0.5f);
+            if (t < 0.25f)
+                return Vector3.Lerp(new Vector3(11f, 1f, 0f), quarter, CheckinEase.Evaluate(t * 4f));
+            if (t >= 0.75f)
+                return Vector3.Lerp(threeQuarters, new Vector3(13f, 1f, 0f), CheckinEase.Evaluate(t * 4f - 3f));
+            if (!diagonal)
+                return Vector3.Lerp(quarter, threeQuarters, CheckinEase.Evaluate((t - 0.25f) * 2f));
+
+            var peak = new Vector3(12f, 1.5f, 1f);
+            return t < 0.5f
+                ? Vector3.Lerp(quarter, peak, CheckinEase.Evaluate(t * 4f - 1f))
+                : Vector3.Lerp(peak, threeQuarters, CheckinEase.Evaluate(t * 4f - 2f));
         }
 
         void OpenCheckinEdit()
@@ -515,6 +524,9 @@ namespace CrazyChat.Overlay
             _checkBar.gameObject.SetActive(show);
             if (!show)
             {
+                _checkPressed = false;
+                _checkPressAmount = 0f;
+                _checkSuccessStarted = float.NegativeInfinity;
                 CancelCheckinEdit();
                 if (_checkHintRoot != null) _checkHintRoot.gameObject.SetActive(false);
                 return;
@@ -522,36 +534,17 @@ namespace CrazyChat.Overlay
 
             var done = !_view.Settings.TestMode && _view.Settings.Checkin.IsComplete(DateTime.Now);
             var successElapsed = Time.unscaledTime - _checkSuccessStarted;
-            var successFeedback = successElapsed < CheckinSuccessSeconds;
-            _checkHover = PointerOverCheckin(_checkBar) || PointerOverCheckin(_checkEditRt) ||
-                          PointerBetweenCheckin(_checkBar, _checkEditRt);
-            var showKnob = successFeedback || (_checkHover && !done);
-
-            _checkBar.sizeDelta = new Vector2(CheckinRestHit, CheckinRestHit);
-            var switchRt = (RectTransform)_checkBar.Find("CheckinSwitch");
-            if (switchRt != null)
-            {
-                switchRt.anchorMin = Vector2.zero;
-                switchRt.anchorMax = Vector2.one;
-                switchRt.offsetMin = Vector2.zero;
-                switchRt.offsetMax = Vector2.zero;
-            }
-
-            var showPencil = _checkHover && !IsEditingCheckin && !successFeedback;
-            if (_checkEditRt != null)
-            {
-                _checkEditRt.gameObject.SetActive(showPencil);
-                _checkEditRt.anchorMin = _checkEditRt.anchorMax = new Vector2(1f, 0.5f);
-                _checkEditRt.pivot = new Vector2(0f, 0.5f);
-                _checkEditRt.anchoredPosition = new Vector2(10f, 0f);
-            }
+            var overMark = PointerOverCheckin(_checkBar);
+            var hover = overMark || PointerOverCheckin(_checkEditRt) || PointerBetweenCheckin(_checkBar, _checkEditRt);
+            var showPencil = hover && !IsEditingCheckin && successElapsed >= OverlayConfig.CheckinSuccessSeconds;
+            _checkEditRt.gameObject.SetActive(showPencil);
 
             var scale = _view.Settings.Scale;
             var chipSize = _view.Config.chipSize;
             var pos = chip.FollowPosition + Vector2.up * (chipSize * 0.5f + _checkBar.sizeDelta.y * 0.5f + 6f) * scale;
             var bounds = FriendOverlayView.OverlayPixelSize;
             var halfW = _checkBar.sizeDelta.x * 0.5f * scale;
-            var editReach = showPencil && _checkEditRt != null
+            var editReach = showPencil
                 ? (_checkEditRt.anchoredPosition.x + _checkEditRt.rect.width) * scale
                 : 0f;
             pos.x = Mathf.Clamp(pos.x, halfW + 8f, bounds.x - halfW - editReach - 8f);
@@ -559,59 +552,9 @@ namespace CrazyChat.Overlay
             _checkBar.anchoredPosition = pos;
             _checkBar.localScale = Vector3.one * scale;
 
-            var target = successFeedback ? 1f : 0f;
-            _checkSlide = Mathf.SmoothDamp(_checkSlide, target, ref _checkSlideVelocity,
-                0.08f, Mathf.Infinity, Time.unscaledDeltaTime);
+            UpdateCheckinMark(done, overMark, successElapsed);
 
-            if (_checkTrackGroup != null)
-            {
-                _checkTrackGroup.alpha = showKnob ? 1f : 0f;
-                _checkTrackGroup.interactable = false;
-                _checkTrackGroup.blocksRaycasts = false;
-            }
-            if (_checkRestGroup != null) _checkRestGroup.alpha = showKnob ? 0f : 1f;
-            var muted = OverlaySkin.ThemeMuted(_view.Settings.SettingsTheme);
-            muted.a = done ? 0.78f : 0.62f;
-            if (_checkRing != null)
-            {
-                _checkRing.color = muted;
-                _checkRing.gameObject.SetActive(!done);
-            }
-            if (_checkTickShort != null)
-            {
-                _checkTickShort.color = muted;
-                _checkTickLong.color = muted;
-                _checkTickShort.transform.parent.gameObject.SetActive(done);
-            }
-
-            Color green = new Color32(46, 168, 83, 255);
-            Color amber = new Color32(240, 173, 78, 255);
-            Color off = new Color32(176, 176, 176, 255);
-            var ramp = _checkSlide < 0.5f
-                ? Color.Lerp(off, amber, _checkSlide * 2f)
-                : Color.Lerp(amber, green, (_checkSlide - 0.5f) * 2f);
-
-            var knobPos = Vector2.zero;
-            const float punch = 1f;
-            var baked = successFeedback;
-            _checkKnob.rectTransform.anchoredPosition = knobPos;
-            _checkKnob.rectTransform.localScale = Vector3.one * punch;
-            _checkKnob.rectTransform.localEulerAngles = new Vector3(0f, 0f, -_checkSlide * 180f);
-            _checkKnob.color = baked ? Color.clear : Color.Lerp(ramp, Color.white, 0.82f);
-
-            _checkSuccess.gameObject.SetActive(baked);
-            if (baked)
-            {
-                _checkSuccess.rectTransform.anchoredPosition = knobPos;
-                _checkSuccess.rectTransform.localScale = Vector3.one * punch;
-                _checkSuccess.rectTransform.localEulerAngles = Vector3.zero;
-                SetCheckinSuccessFrame(successFeedback
-                    ? Mathf.Min(CheckinTickEndFrame,
-                        CheckinTickStartFrame + Mathf.FloorToInt(successElapsed * CheckinSuccessFps))
-                    : CheckinDoneFrame);
-            }
-
-            var showHint = _checkHover && !IsEditingCheckin;
+            var showHint = hover && !IsEditingCheckin;
             if (_checkHintRoot != null)
             {
                 _checkHintRoot.gameObject.SetActive(showHint);
@@ -629,6 +572,8 @@ namespace CrazyChat.Overlay
                     if (window == null || !window.TryGetPointerPosition(out mouse))
                         mouse = Input.mousePosition;
                     var tip = mouse + new Vector2(14f, -10f);
+                    // 放大头像或点击圆圈左上角时，也要给右下方的光线留出空间。
+                    if (overMark) tip.y = Mathf.Min(tip.y, pos.y - 16f * scale - 2f);
                     tip.x = Mathf.Clamp(tip.x, 8f, bounds.x - preferred - 8f);
                     tip.y = Mathf.Clamp(tip.y, 24f, bounds.y - 8f);
                     _checkHintRoot.anchoredPosition = tip;
@@ -791,17 +736,6 @@ namespace CrazyChat.Overlay
             var tr = RectTransformUtility.WorldToScreenPoint(null, corners[2]);
             return UnityEngine.Rect.MinMaxRect(Mathf.Min(bl.x, tr.x), Mathf.Min(bl.y, tr.y),
                 Mathf.Max(bl.x, tr.x), Mathf.Max(bl.y, tr.y));
-        }
-
-        static Image CheckinTickStroke(RectTransform parent, Vector2 size, Vector2 position, float angle)
-        {
-            var stroke = ImageRect("Stroke", parent, Color.white);
-            stroke.raycastTarget = false;
-            stroke.rectTransform.anchorMin = stroke.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-            stroke.rectTransform.sizeDelta = size;
-            stroke.rectTransform.anchoredPosition = position;
-            stroke.rectTransform.localEulerAngles = new Vector3(0f, 0f, angle);
-            return stroke;
         }
 
         static Sprite CheckinRingSprite()

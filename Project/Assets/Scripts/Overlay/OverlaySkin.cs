@@ -101,6 +101,28 @@ namespace CrazyChat.Overlay
             ? new Color(0.18f, 0.62f, 0.32f, 1f)
             : new Color(0.42f, 0.84f, 0.54f, 1f);
 
+        public static Color CheckinSuccess(int theme)
+        {
+            // 浅色主题略加深圆底，两种主题都保留深色对勾。
+            Color green = new Color32(133, 175, 55, 255);
+            return IsLight(theme) ? Color.Lerp(green, ThemeSuccess(theme), 0.5f) : green;
+        }
+
+        // 从正上方开始逆时针，与打卡光线的朝向一一对应。
+        static readonly Color32[] CheckinRayColors =
+        {
+            new Color32(187, 89, 146, 255), new Color32(137, 181, 58, 255),
+            new Color32(71, 128, 220, 255), new Color32(235, 136, 13, 255),
+            new Color32(178, 97, 239, 255), new Color32(141, 177, 82, 255),
+            new Color32(228, 102, 177, 255), new Color32(88, 172, 197, 255)
+        };
+
+        public static Color CheckinRayColor(int theme, int index)
+        {
+            Color color = CheckinRayColors[index];
+            return IsLight(theme) ? Color.Lerp(color, Color.black, 0.15f) : color;
+        }
+
         public static Color SettingsThemeText(int theme)
         {
             return IsLight(theme)
