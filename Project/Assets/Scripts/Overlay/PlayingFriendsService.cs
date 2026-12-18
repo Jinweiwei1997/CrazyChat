@@ -47,6 +47,9 @@ namespace CrazyChat.Overlay
         Callback<AvatarImageLoaded_t> _avatarCallback;
         Callback<FriendRichPresenceUpdate_t> _presenceCallback;
         Callback<SteamServersConnected_t> _connectedCallback;
+        Callback<SteamServersDisconnected_t> _disconnectedCallback;
+        // 只供日志对比本次扫描和原名单，不参与在玩判定。
+        readonly HashSet<ulong> _unseenForLog = new HashSet<ulong>();
 #endif
 
         void OnEnable()
@@ -58,8 +61,10 @@ namespace CrazyChat.Overlay
                 _avatarCallback = Callback<AvatarImageLoaded_t>.Create(OnAvatarLoaded);
                 _presenceCallback = Callback<FriendRichPresenceUpdate_t>.Create(OnRichPresenceUpdate);
                 _connectedCallback = Callback<SteamServersConnected_t>.Create(OnSteamConnected);
-                SteamFriends.SetRichPresence("status", RunningStatus);
+                _disconnectedCallback = Callback<SteamServersDisconnected_t>.Create(OnSteamDisconnected);
+                PublishRunningStatus("startup");
             }
+            else if (!Application.isEditor) LogPresence("startup skipped=accountUnavailable");
 #endif
         }
 
@@ -70,10 +75,12 @@ namespace CrazyChat.Overlay
             _avatarCallback?.Dispose();
             _presenceCallback?.Dispose();
             _connectedCallback?.Dispose();
+            _disconnectedCallback?.Dispose();
             _personaCallback = null;
             _avatarCallback = null;
             _presenceCallback = null;
             _connectedCallback = null;
+            _disconnectedCallback = null;
 #endif
         }
 
@@ -161,18 +168,22 @@ namespace CrazyChat.Overlay
 
         public void Refresh() => RefreshFriends(0);
 
-        void RefreshFriends(ulong changedId)
+        void RefreshFriends(ulong changedId, string source = null)
         {
             _collected.Clear();
 
 #if !DISABLESTEAMWORKS
             if (OverlayCloudFiles.IsCurrentAccount)
             {
-                CollectSteamFriends(changedId);
+                CollectSteamFriends(changedId, source);
             }
             else
 #endif
             {
+#if !DISABLESTEAMWORKS
+                if (_connectedCallback != null)
+                    LogPresence($"{source ?? "Refresh"} skipped=accountUnavailable");
+#endif
                 CollectEditorPlaceholders();
             }
 
@@ -188,35 +199,83 @@ namespace CrazyChat.Overlay
         }
 
 #if !DISABLESTEAMWORKS
-        void CollectSteamFriends(ulong changedId)
+        internal static void LogPresence(string message, bool warning = false)
+        {
+            var line = $"[Friends] {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}";
+            if (warning) Debug.LogWarning(line);
+            else Debug.Log(line);
+        }
+
+        static string FriendTag(ulong id) => $"...{id % 1000000:D6}";
+
+        static void PublishRunningStatus(string source)
+        {
+            var ok = SteamFriends.SetRichPresence("status", RunningStatus);
+            LogPresence($"{source} SetRichPresence status='{RunningStatus}' ok={ok}", !ok);
+        }
+
+        void CollectSteamFriends(ulong changedId, string source)
         {
             var localId = SteamUser.GetSteamID();
             AddFriend(localId, SteamFriends.GetPersonaName(), true, changedId);
 
+            _unseenForLog.Clear();
+            foreach (var friend in _visible)
+                if (!friend.IsLocal && !IsTestFriend(friend.SteamId)) _unseenForLog.Add(friend.SteamId);
+
+            var previousCount = _unseenForLog.Count;
+            var targetSeen = false;
+            var scanned = 0;
+            var onlineCount = 0;
+            var emptyStatusCount = 0;
             var maxCollect = Config != null ? Config.maxCollectFriends : 64;
             var count = SteamFriends.GetFriendCount(EFriendFlags.k_EFriendFlagImmediate);
-            for (var i = 0; i < count && _collected.Count < maxCollect; i++)
+            for (; scanned < count && _collected.Count < maxCollect; scanned++)
             {
-                var id = SteamFriends.GetFriendByIndex(i, EFriendFlags.k_EFriendFlagImmediate);
+                var id = SteamFriends.GetFriendByIndex(scanned, EFriendFlags.k_EFriendFlagImmediate);
                 if (id == localId)
                 {
                     continue;
                 }
 
                 var state = SteamFriends.GetFriendPersonaState(id);
-                if (state == EPersonaState.k_EPersonaStateOffline || state == EPersonaState.k_EPersonaStateInvisible)
+                var online = state != EPersonaState.k_EPersonaStateOffline && state != EPersonaState.k_EPersonaStateInvisible;
+                var status = online ? SteamFriends.GetFriendRichPresence(id, "status") : null;
+                var playing = status == RunningStatus;
+                if (online) onlineCount++;
+                if (online && string.IsNullOrEmpty(status)) emptyStatusCount++;
+                var key = id.m_SteamID;
+                var wasPlaying = _unseenForLog.Remove(key);
+                var target = key == changedId;
+                targetSeen |= target;
+                // 仅记录进出名单和本次状态事件的目标，避免每次头像更新都打印整张好友表。
+                if (playing != wasPlaying || (target && source != null))
                 {
-                    continue;
+                    var presence = !online ? "notRead" : playing ? "match" :
+                        string.IsNullOrEmpty(status) ? "empty" : "mismatch";
+                    var result = playing ? (wasPlaying ? "kept" : "added") : (wasPlaying ? "removed" : "filtered");
+                    var trigger = target && source != null ? source : "Refresh";
+                    LogPresence($"{trigger} friend={FriendTag(key)} state={state} status={presence} result={result}");
                 }
-
-                if (SteamFriends.GetFriendRichPresence(id, "status") != RunningStatus)
-                {
-                    continue;
-                }
+                if (!playing) continue;
 
                 SteamFriends.RequestUserInformation(id, false);
                 AddFriend(id, SteamFriends.GetFriendPersonaName(id), false, changedId);
             }
+
+            var reason = count < 0 ? "listUnavailable" : scanned < count ? "collectionLimit" : "notInList";
+            foreach (var key in _unseenForLog)
+                LogPresence($"Refresh friend={FriendTag(key)} result=removed reason={reason}");
+            if (source != null && !targetSeen)
+            {
+                if (changedId == localId.m_SteamID) LogPresence($"{source} target=self");
+                else LogPresence($"{source} friend={FriendTag(changedId)} result=notScanned reason={reason}");
+            }
+
+            var playingCount = _collected.Count - 1; // 不含自己，测试好友在扫描后才追加。
+            if (changedId == 0 || previousCount != playingCount)
+                LogPresence($"Refresh scanned={scanned}/{count} online={onlineCount} statusEmpty={emptyStatusCount}" +
+                            $" playing={previousCount}->{playingCount} limited={scanned < count}");
         }
 
         void AddFriend(CSteamID id, string name, bool isLocal, ulong changedId)
@@ -299,20 +358,31 @@ namespace CrazyChat.Overlay
 
         void OnSteamConnected(SteamServersConnected_t ev)
         {
-            if (!OverlayCloudFiles.IsCurrentAccount) return;
-            SteamFriends.SetRichPresence("status", RunningStatus);
+            if (!OverlayCloudFiles.IsCurrentAccount)
+            {
+                LogPresence("SteamServersConnected_t skipped=accountUnavailable");
+                return;
+            }
+            PublishRunningStatus("SteamServersConnected_t");
             Refresh();
+        }
+
+        static void OnSteamDisconnected(SteamServersDisconnected_t ev)
+        {
+            LogPresence($"SteamServersDisconnected_t reason={ev.m_eResult}");
         }
 
         void OnPersonaStateChange(PersonaStateChange_t ev)
         {
-            if ((ev.m_nChangeFlags & (EPersonaChange.k_EPersonaChangeGamePlayed |
-                                      EPersonaChange.k_EPersonaChangeComeOnline |
-                                      EPersonaChange.k_EPersonaChangeGoneOffline |
-                                      EPersonaChange.k_EPersonaChangeName |
+            const EPersonaChange presenceFlags = EPersonaChange.k_EPersonaChangeGamePlayed |
+                                                EPersonaChange.k_EPersonaChangeComeOnline |
+                                                EPersonaChange.k_EPersonaChangeGoneOffline;
+            if ((ev.m_nChangeFlags & (presenceFlags | EPersonaChange.k_EPersonaChangeName |
                                       EPersonaChange.k_EPersonaChangeAvatar)) != 0)
             {
-                RefreshFriends(ev.m_ulSteamID);
+                var source = (ev.m_nChangeFlags & presenceFlags) != 0
+                    ? $"PersonaStateChange_t flags={ev.m_nChangeFlags}" : null;
+                RefreshFriends(ev.m_ulSteamID, source);
             }
         }
 
@@ -323,7 +393,10 @@ namespace CrazyChat.Overlay
 
         void OnRichPresenceUpdate(FriendRichPresenceUpdate_t ev)
         {
-            if (ev.m_nAppID == SteamUtils.GetAppID()) RefreshFriends(ev.m_steamIDFriend.m_SteamID);
+            if (ev.m_nAppID == SteamUtils.GetAppID())
+                RefreshFriends(ev.m_steamIDFriend.m_SteamID, "FriendRichPresenceUpdate_t");
+            else
+                LogPresence($"FriendRichPresenceUpdate_t friend={FriendTag(ev.m_steamIDFriend.m_SteamID)} ignored=otherApp");
         }
 #endif
 

@@ -188,9 +188,11 @@ namespace CrazyChat.Overlay
                 try
                 {
                     SteamFriends.ClearRichPresence();
+                    PlayingFriendsService.LogPresence("shutdown ClearRichPresence completed");
                 }
-                catch (System.Exception)
+                catch (System.Exception e)
                 {
+                    PlayingFriendsService.LogPresence($"shutdown ClearRichPresence failed={e.GetType().Name}", true);
                 }
             }
 #endif
