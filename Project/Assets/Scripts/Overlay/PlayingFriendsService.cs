@@ -46,6 +46,7 @@ namespace CrazyChat.Overlay
         Callback<PersonaStateChange_t> _personaCallback;
         Callback<AvatarImageLoaded_t> _avatarCallback;
         Callback<FriendRichPresenceUpdate_t> _presenceCallback;
+        Callback<SteamServersConnected_t> _connectedCallback;
 #endif
 
         void OnEnable()
@@ -56,6 +57,7 @@ namespace CrazyChat.Overlay
                 _personaCallback = Callback<PersonaStateChange_t>.Create(OnPersonaStateChange);
                 _avatarCallback = Callback<AvatarImageLoaded_t>.Create(OnAvatarLoaded);
                 _presenceCallback = Callback<FriendRichPresenceUpdate_t>.Create(OnRichPresenceUpdate);
+                _connectedCallback = Callback<SteamServersConnected_t>.Create(OnSteamConnected);
                 SteamFriends.SetRichPresence("status", RunningStatus);
             }
 #endif
@@ -67,9 +69,11 @@ namespace CrazyChat.Overlay
             _personaCallback?.Dispose();
             _avatarCallback?.Dispose();
             _presenceCallback?.Dispose();
+            _connectedCallback?.Dispose();
             _personaCallback = null;
             _avatarCallback = null;
             _presenceCallback = null;
+            _connectedCallback = null;
 #endif
         }
 
@@ -291,6 +295,13 @@ namespace CrazyChat.Overlay
                 Buffer.BlockCopy(rgba, bottom, rgba, top, stride);
                 Buffer.BlockCopy(row, 0, rgba, bottom, stride);
             }
+        }
+
+        void OnSteamConnected(SteamServersConnected_t ev)
+        {
+            if (!OverlayCloudFiles.IsCurrentAccount) return;
+            SteamFriends.SetRichPresence("status", RunningStatus);
+            Refresh();
         }
 
         void OnPersonaStateChange(PersonaStateChange_t ev)
