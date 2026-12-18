@@ -158,6 +158,7 @@ namespace CrazyChat.Overlay
             _stealth.Bind(this, _input, stealthContent, stealthHudLayer);
 
             _service.Changed += Rebuild;
+            _service.SteamConnected += _avatarPresence.OnSteamConnected;
             Rebuild();
             ApplySettings();
             _raycasterHost = canvasGo.GetComponent<GraphicRaycasterHost>();
@@ -374,6 +375,7 @@ namespace CrazyChat.Overlay
             if (_service != null)
             {
                 _service.Changed -= Rebuild;
+                if (_avatarPresence != null) _service.SteamConnected -= _avatarPresence.OnSteamConnected;
             }
 
             if (_input != null)

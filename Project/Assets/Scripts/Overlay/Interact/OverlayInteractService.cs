@@ -23,6 +23,7 @@ namespace CrazyChat.Overlay.Interact
         const string Prefix = "IX1|";
 
         public event Action<ulong, string> Received;
+        internal event Action<ulong> SessionFailed;
 
         readonly IntPtr[] _receiveBuffer = new IntPtr[8];
         PlayingFriendsService _friends;
@@ -75,6 +76,7 @@ namespace CrazyChat.Overlay.Interact
 
 #if !DISABLESTEAMWORKS
         Callback<SteamNetworkingMessagesSessionRequest_t> _sessionCallback;
+        Callback<SteamNetworkingMessagesSessionFailed_t> _failedCallback;
 #endif
 
         void OnEnable()
@@ -87,6 +89,8 @@ namespace CrazyChat.Overlay.Interact
 #if !DISABLESTEAMWORKS
             _sessionCallback?.Dispose();
             _sessionCallback = null;
+            _failedCallback?.Dispose();
+            _failedCallback = null;
 #endif
         }
 
@@ -103,37 +107,47 @@ namespace CrazyChat.Overlay.Interact
 #endif
         }
 
-        public void Send(ulong friendId, string actionId)
+        public void Send(ulong friendId, string actionId) => TrySend(friendId, actionId);
+
+        // 成功只表示 Steam 接受了消息，之后仍可能收到会话失败回调。
+        internal bool TrySend(ulong friendId, string actionId)
         {
             if (friendId == 0 || PlayingFriendsService.IsTestFriend(friendId) || string.IsNullOrEmpty(actionId))
             {
-                return;
+                return false;
             }
 
 #if !DISABLESTEAMWORKS
             if (!OverlayCloudFiles.IsCurrentAccount)
             {
-                return;
+                return false;
             }
 
             var identity = new SteamNetworkingIdentity();
             identity.SetSteamID64(friendId);
             var bytes = Encoding.UTF8.GetBytes(Prefix + actionId);
-            if (bytes.Length > MaxPayloadBytes) return;
+            if (bytes.Length > MaxPayloadBytes) return false;
             var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
             {
-                SteamNetworkingMessages.SendMessageToUser(
+                var result = SteamNetworkingMessages.SendMessageToUser(
                     ref identity,
                     handle.AddrOfPinnedObject(),
                     (uint)bytes.Length,
                     Constants.k_nSteamNetworkingSend_Reliable | Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession,
                     Channel);
+                if (result == EResult.k_EResultOK) return true;
+                if (actionId.StartsWith("ab|", StringComparison.Ordinal) &&
+                    !actionId.StartsWith(OverlayAvatarSync.PresencePrefix, StringComparison.Ordinal))
+                    Debug.LogWarning($"[AvatarSync] friend=...{friendId % 1000000:D6} sendFailed={result}");
+                return false;
             }
             finally
             {
                 handle.Free();
             }
+#else
+            return false;
 #endif
         }
 
@@ -147,6 +161,16 @@ namespace CrazyChat.Overlay.Interact
 
             SteamNetworkingUtils.InitRelayNetworkAccess();
             _sessionCallback = Callback<SteamNetworkingMessagesSessionRequest_t>.Create(OnSessionRequest);
+            _failedCallback = Callback<SteamNetworkingMessagesSessionFailed_t>.Create(OnSessionFailed);
+        }
+
+        void OnSessionFailed(SteamNetworkingMessagesSessionFailed_t ev)
+        {
+            if (!OverlayCloudFiles.IsCurrentAccount) return;
+            var id = ev.m_info.m_identityRemote.GetSteamID64();
+            if (id == 0) return;
+            Debug.LogWarning($"[Interact] friend=...{id % 1000000:D6} sessionFailed={ev.m_info.m_eEndReason}");
+            SessionFailed?.Invoke(id);
         }
 
         void OnSessionRequest(SteamNetworkingMessagesSessionRequest_t ev)

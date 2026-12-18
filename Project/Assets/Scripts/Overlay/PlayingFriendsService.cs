@@ -29,6 +29,7 @@ namespace CrazyChat.Overlay
         public const ulong TestFriendId3 = 4;
 
         public event Action Changed;
+        internal event Action SteamConnected;
 
         public IReadOnlyList<PlayingFriend> Friends => _visible;
 
@@ -365,6 +366,8 @@ namespace CrazyChat.Overlay
             }
             PublishRunningStatus("SteamServersConnected_t");
             Refresh();
+            // 重连后名单可能完全没变，桌上的好友仍需重新协商 A/B 版本。
+            SteamConnected?.Invoke();
         }
 
         static void OnSteamDisconnected(SteamServersDisconnected_t ev)

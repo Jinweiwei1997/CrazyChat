@@ -12,6 +12,7 @@ namespace CrazyChat.Overlay.Interact
         public const string PresencePrefix = "ab|p|";
         public const string VersionPrefix = "ab|v|";
         public const string RequestPrefix = "ab|r|";
+        public const string Restart = "ab|restart";
         public const string ChunkPrefix = "ab|c|";
         public const int ChunkChars = 12000;
 
@@ -31,6 +32,7 @@ namespace CrazyChat.Overlay.Interact
                 Announced = announced;
             }
 
+            public bool HasChunks => _a.Count > 0 || _b.Count > 0;
             public bool Complete => _totalA > 0 && _totalB > 0 && _a.Count == _totalA && _b.Count == _totalB;
 
             public void Add(char slot, int index, int total, string piece)
