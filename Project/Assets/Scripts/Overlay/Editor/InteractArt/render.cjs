@@ -146,49 +146,39 @@ function droplet(x, y, sprite) {
   return { edge: sprite.radius * edgeScale * (1 - distance), light };
 }
 
-function smin(a, b, k) {
-  const h = clamp(0.5 + 0.5 * (b - a) / k);
-  return mix(b, a, h) - k * h * (1 - h);
+function heartInset(nx, y) {
+  const ny = y / 1.08 + 0.09;
+  // Mirror one round lobe and continue along its tangent into a soft, curved tip.
+  const dx = Math.hypot(nx, mix(0.025, 0.08, clamp(-ny * 1.5))) - 0.47;
+  const dy = ny - 0.34;
+  const distance = dy >= 0 || dx + dy >= 0 ? Math.hypot(dx, dy)
+    : (dx - dy) * Math.SQRT1_2 + 0.045 * (dx + dy) ** 2;
+  return 0.53 - distance;
 }
 
-function heartSignedDistance(x, y, radius) {
-  // Flat 2D chubby heart from the nested-heart reference: wide lobes, soft tip.
-  const nx = (x / radius) * 1.05;
-  const ny = (y / radius) * 1.05 + 0.02;
-  const left = Math.hypot(nx + 0.27, (ny - 0.20) * 1.01) - 0.43;
-  const right = Math.hypot(nx - 0.27, (ny - 0.20) * 1.01) - 0.43;
-  const tipY = -0.58;
-  const topY = 0.16;
-  const t = clamp((ny - tipY) / (topY - tipY));
-  const halfW = 0.52 * Math.pow(Math.max(t, 0), 0.88);
-  const tip = Math.max(tipY - ny, ny - topY, Math.abs(nx) - halfW);
-  let d = smin(left, right, 0.08);
-  d = smin(d, tip, 0.14);
-  return { dist: d, nx, ny };
-}
-
-function heart(x, y, sprite, surface) {
+function heart(x, y, sprite) {
   const r = sprite.radius;
-  const { dist } = heartSignedDistance(x, y, r);
-  const edge = -dist * r + sprite.roughness * surface.clumps * 0.006 * r;
-  // Flat 2D fill — almost uniform middle tone, no plastic blob shading.
-  const light = 0.52;
-  return { edge, light };
+  return { edge: heartInset(x / r, y / r) * r, light: 0.5 };
 }
 
-function heartRing(x, y, sprite) {
-  // Thick nested heart bands (tunnel rings), same chubby silhouette.
-  const r = sprite.radius;
-  const { dist } = heartSignedDistance(x, y, r);
-  const half = Math.max(0.03, (1 - sprite.core) * r * 0.72);
-  const band = Math.abs(dist) / half;
-  const opacity = clamp(1 - band);
-  const opacitySoft = opacity * opacity * (3 - 2 * opacity);
-  return {
-    edge: half * (1 - band),
-    opacity: opacitySoft * 0.95,
-    light: 0.52,
-  };
+function heartWave(x, y, sprite) {
+  // Measure the scale of the heart through this pixel. Concentric silhouettes
+  // keep the gradient continuous at the notch and the tip.
+  const bodyRadius = sprite.radius / 1.85; // HeartWaveCanvasScale in OverlayInteractFx.Heart.cs
+  const nx = x / bodyRadius, ny = y / bodyRadius;
+  let lo = 0.9, hi = 1.5;
+  for (let i = 0; i < 11; i++) {
+    const scale = (lo + hi) * 0.5;
+    if (heartInset(nx / scale, ny / scale) > 0) hi = scale;
+    else lo = scale;
+  }
+  const u = ((lo + hi) * 0.5 - 1) / 0.41;
+  const depth = 1.045 - u;
+  const opacity = (0.57 + 0.305 * smooth(clamp(depth / 0.61))) * smooth(clamp(depth / 0.19));
+  // Only the final stamp includes the body. Fade it as one image.
+  const accent = sprite.accentPalette ? smooth(clamp(0.5 - u / 0.024)) : 0;
+  const light = smooth(clamp((1.13 - u) / 1.02));
+  return { edge: depth * bodyRadius * 0.41, opacity: mix(opacity, 1, accent), light, accent };
 }
 
 function ring(x, y, sprite) {
@@ -207,7 +197,7 @@ function ring(x, y, sprite) {
   };
 }
 
-const shapes = { sphere, splat, shard, glow, flash, spark, tomato, pulp, droplet, heart, heartRing, ring };
+const shapes = { sphere, splat, shard, glow, flash, spark, tomato, pulp, droplet, heart, heartWave, ring };
 
 function parseColor(palette, key) {
   const code = palette?.[key];
@@ -227,7 +217,7 @@ function renderSprite(sprite, recipe) {
       throw new Error(sprite.name + ': ' + key + ' must be between ' + lower + ' and ' + upper + '.');
     }
   }
-  if ((sprite.shape === 'glow' || sprite.shape === 'ring' || sprite.shape === 'heartRing') &&
+  if ((sprite.shape === 'glow' || sprite.shape === 'ring') &&
       (!Number.isFinite(sprite.core) || sprite.core < 0 || sprite.core > 0.9)) {
     throw new Error(sprite.name + ': ' + sprite.shape + ' core must be between 0 and 0.9.');
   }
