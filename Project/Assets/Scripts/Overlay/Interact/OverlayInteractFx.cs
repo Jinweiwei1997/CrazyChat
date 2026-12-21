@@ -28,6 +28,7 @@ namespace CrazyChat.Overlay.Interact
             UpdateSnowballs();
             UpdateFireworks();
             UpdateHearts();
+            UpdateGhosts();
         }
 
         // A throwing action loads its sprites once, before showing any stage of the effect.
@@ -85,13 +86,19 @@ namespace CrazyChat.Overlay.Interact
             return from * (remaining * remaining) + control * (2f * remaining * t) + to * (t * t);
         }
 
-        static Image CreateFxImage(RectTransform parent, string name, Sprite sprite)
+        static T CreateFxGraphic<T>(RectTransform parent, string name) where T : Graphic
         {
-            var image = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image)).GetComponent<Image>();
+            var image = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(T)).GetComponent<T>();
             image.rectTransform.SetParent(parent, false);
             image.rectTransform.anchorMin = image.rectTransform.anchorMax = Vector2.zero;
-            image.sprite = sprite;
             image.raycastTarget = false;
+            return image;
+        }
+
+        static Image CreateFxImage(RectTransform parent, string name, Sprite sprite)
+        {
+            var image = CreateFxGraphic<Image>(parent, name);
+            image.sprite = sprite;
             return image;
         }
 
@@ -103,6 +110,7 @@ namespace CrazyChat.Overlay.Interact
             ReleaseSnowballs();
             ReleaseFireworks();
             ReleaseHearts();
+            ReleaseGhosts();
         }
 
         static void Stretch(RectTransform rt)
