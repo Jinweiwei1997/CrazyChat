@@ -16,7 +16,8 @@ namespace CrazyChat.Overlay
         const string CloseIconResource = "Overlay/UI/codicon_close";
         const string EditIconResource = "Overlay/UI/codicon_edit";
         const string CheckIconResource = "Overlay/UI/codicon_check_bold";
-        const float CheckinRestVisual = 16f;
+        const float CheckinVisualScale = 1.5f;
+        const float CheckinRestVisual = 16f * CheckinVisualScale;
         const float CheckinRestHit = 28f;
         FriendOverlayView _view;
         RectTransform _card;
@@ -324,9 +325,10 @@ namespace CrazyChat.Overlay
 
             _checkRing = CheckinImage("Ring", _checkBar, CheckinRingSprite(), CheckinRestVisual);
             _checkBadge = CheckinImage("Done", _checkBar, OverlaySprites.Circle, CheckinRestVisual);
-            _checkTick = CheckinImage("Tick", _checkBadge.transform, Resources.Load<Sprite>(CheckIconResource), 12f);
+            _checkTick = CheckinImage("Tick", _checkBadge.transform, Resources.Load<Sprite>(CheckIconResource), 12f * CheckinVisualScale);
 
             _checkBurst = Rect("Burst", _checkBar);
+            _checkBurst.localScale = Vector3.one * CheckinVisualScale;
             for (var i = 0; i < _checkRays.Length; i++)
             {
                 var ray = ImageRect("Ray", _checkBurst, Color.white);
@@ -543,12 +545,14 @@ namespace CrazyChat.Overlay
             var chipSize = _view.Config.chipSize;
             var pos = chip.FollowPosition + Vector2.up * (chipSize * 0.5f + _checkBar.sizeDelta.y * 0.5f + 6f) * scale;
             var bounds = FriendOverlayView.OverlayPixelSize;
-            var halfW = _checkBar.sizeDelta.x * 0.5f * scale;
+            // 成功光线最远约为圆标直径，贴边和悬停提示共用这段留白。
+            var burstRadius = CheckinRestVisual * scale;
+            var sideInset = Mathf.Max(_checkBar.sizeDelta.x * 0.5f * scale + 8f, burstRadius);
             var editReach = showPencil
                 ? (_checkEditRt.anchoredPosition.x + _checkEditRt.rect.width) * scale
                 : 0f;
-            pos.x = Mathf.Clamp(pos.x, halfW + 8f, bounds.x - halfW - editReach - 8f);
-            pos.y = Mathf.Clamp(pos.y, 16f * scale, bounds.y - 16f * scale);
+            pos.x = Mathf.Clamp(pos.x, sideInset, bounds.x - sideInset - editReach);
+            pos.y = Mathf.Clamp(pos.y, burstRadius, bounds.y - burstRadius);
             _checkBar.anchoredPosition = pos;
             _checkBar.localScale = Vector3.one * scale;
 
@@ -573,7 +577,7 @@ namespace CrazyChat.Overlay
                         mouse = Input.mousePosition;
                     var tip = mouse + new Vector2(14f, -10f);
                     // 放大头像或点击圆圈左上角时，也要给右下方的光线留出空间。
-                    if (overMark) tip.y = Mathf.Min(tip.y, pos.y - 16f * scale - 2f);
+                    if (overMark) tip.y = Mathf.Min(tip.y, pos.y - burstRadius - 2f);
                     tip.x = Mathf.Clamp(tip.x, 8f, bounds.x - preferred - 8f);
                     tip.y = Mathf.Clamp(tip.y, 24f, bounds.y - 8f);
                     _checkHintRoot.anchoredPosition = tip;
