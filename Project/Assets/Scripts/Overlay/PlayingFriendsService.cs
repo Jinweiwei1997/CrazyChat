@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 #if !DISABLESTEAMWORKS
 using Steamworks;
@@ -20,7 +21,7 @@ namespace CrazyChat.Overlay
     }
 
     /// <summary>
-    /// 根据 Steam 好友状态和 CrazyChat 发布的 Rich Presence 更新好友列表。
+    /// 只用 CrazyChat 在 Steam Rich Presence 发布的心跳判断好友是否运行本游戏。
     /// </summary>
     public sealed class PlayingFriendsService : MonoBehaviour
     {
@@ -43,7 +44,12 @@ namespace CrazyChat.Overlay
             new Dictionary<ulong, (int, Texture2D)>();
 
 #if !DISABLESTEAMWORKS
-        const string RunningStatus = "Running CrazyChat";
+        const string HeartbeatKey = "crazychat_heartbeat";
+        const int HeartbeatSeconds = 10;
+        const int HeartbeatTimeoutSeconds = 3 * HeartbeatSeconds;
+        const int ClockSkewSeconds = 5;
+        float _nextHeartbeatAt;
+        float _nextExpiryAt = float.PositiveInfinity;
         Callback<PersonaStateChange_t> _personaCallback;
         Callback<AvatarImageLoaded_t> _avatarCallback;
         Callback<FriendRichPresenceUpdate_t> _presenceCallback;
@@ -63,7 +69,7 @@ namespace CrazyChat.Overlay
                 _presenceCallback = Callback<FriendRichPresenceUpdate_t>.Create(OnRichPresenceUpdate);
                 _connectedCallback = Callback<SteamServersConnected_t>.Create(OnSteamConnected);
                 _disconnectedCallback = Callback<SteamServersDisconnected_t>.Create(OnSteamDisconnected);
-                PublishRunningStatus("startup");
+                PublishHeartbeat("startup");
             }
             else if (!Application.isEditor) LogPresence("startup skipped=accountUnavailable");
 #endif
@@ -209,16 +215,61 @@ namespace CrazyChat.Overlay
 
         static string FriendTag(ulong id) => $"...{id % 1000000:D6}";
 
-        static void PublishRunningStatus(string source)
+        void PublishHeartbeat(string source = null)
         {
-            var ok = SteamFriends.SetRichPresence("status", RunningStatus);
-            LogPresence($"{source} SetRichPresence status='{RunningStatus}' ok={ok}", !ok);
+            _nextHeartbeatAt = Time.unscaledTime + HeartbeatSeconds;
+            if (!SteamUser.BLoggedOn()) return;
+
+            // status 仅保留 Steam 好友列表原来的展示文案，不用于判断是否在玩。
+            if (source != null) SteamFriends.SetRichPresence("status", "Running CrazyChat");
+            var now = SteamUtils.GetServerRealTime();
+            var ok = now != 0 && SteamFriends.SetRichPresence(HeartbeatKey, now.ToString(CultureInfo.InvariantCulture));
+            if (source != null || !ok) LogPresence($"{source ?? "tick"} publishHeartbeat ok={ok}", !ok);
+        }
+
+        void Update()
+        {
+            if (_connectedCallback == null) return;
+            var time = Time.unscaledTime;
+            if (time < _nextHeartbeatAt && time < _nextExpiryAt) return;
+            if (!OverlayCloudFiles.IsCurrentAccount)
+            {
+                _nextHeartbeatAt = time + HeartbeatSeconds;
+                _nextExpiryAt = float.PositiveInfinity;
+                return;
+            }
+
+            // 即使错过 Steam 回调也能重新读到心跳，或在对方异常退出后让旧心跳过期。
+            if (time >= _nextHeartbeatAt) PublishHeartbeat();
+            RefreshFriends(0, "Heartbeat");
+        }
+
+        static int ReadHeartbeat(CSteamID friend, uint now, out string result)
+        {
+            result = "unavailable";
+            if (now == 0) return 0;
+            var value = SteamFriends.GetFriendRichPresence(friend, HeartbeatKey);
+            result = string.IsNullOrEmpty(value) ? "empty" : "invalid";
+            if (!uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var sent) ||
+                sent == 0) return 0;
+            var age = (long)now - sent;
+            if (age < -ClockSkewSeconds) return 0;
+            if (age >= HeartbeatTimeoutSeconds)
+            {
+                result = "expired";
+                return 0;
+            }
+            result = "fresh";
+            return HeartbeatTimeoutSeconds - (int)age;
         }
 
         void CollectSteamFriends(ulong changedId, string source)
         {
+            var fullRefresh = changedId == 0 && source == null;
             var localId = SteamUser.GetSteamID();
-            AddFriend(localId, SteamFriends.GetPersonaName(), true, changedId);
+            AddFriend(localId, SteamFriends.GetPersonaName(), true, fullRefresh || changedId == localId.m_SteamID);
+            var now = SteamUser.BLoggedOn() ? SteamUtils.GetServerRealTime() : 0u;
+            _nextExpiryAt = float.PositiveInfinity;
 
             _unseenForLog.Clear();
             foreach (var friend in _visible)
@@ -228,7 +279,7 @@ namespace CrazyChat.Overlay
             var targetSeen = false;
             var scanned = 0;
             var onlineCount = 0;
-            var emptyStatusCount = 0;
+            var emptyHeartbeatCount = 0;
             var maxCollect = Config != null ? Config.maxCollectFriends : 64;
             var count = SteamFriends.GetFriendCount(EFriendFlags.k_EFriendFlagImmediate);
             for (; scanned < count && _collected.Count < maxCollect; scanned++)
@@ -241,10 +292,11 @@ namespace CrazyChat.Overlay
 
                 var state = SteamFriends.GetFriendPersonaState(id);
                 var online = state != EPersonaState.k_EPersonaStateOffline && state != EPersonaState.k_EPersonaStateInvisible;
-                var status = online ? SteamFriends.GetFriendRichPresence(id, "status") : null;
-                var playing = status == RunningStatus;
+                var heartbeat = "notRead";
+                var remaining = online ? ReadHeartbeat(id, now, out heartbeat) : 0;
+                var playing = remaining > 0;
                 if (online) onlineCount++;
-                if (online && string.IsNullOrEmpty(status)) emptyStatusCount++;
+                if (heartbeat == "empty") emptyHeartbeatCount++;
                 var key = id.m_SteamID;
                 var wasPlaying = _unseenForLog.Remove(key);
                 var target = key == changedId;
@@ -252,39 +304,37 @@ namespace CrazyChat.Overlay
                 // 仅记录进出名单和本次状态事件的目标，避免每次头像更新都打印整张好友表。
                 if (playing != wasPlaying || (target && source != null))
                 {
-                    var presence = !online ? "notRead" : playing ? "match" :
-                        string.IsNullOrEmpty(status) ? "empty" : "mismatch";
                     var result = playing ? (wasPlaying ? "kept" : "added") : (wasPlaying ? "removed" : "filtered");
                     var trigger = target && source != null ? source : "Refresh";
-                    LogPresence($"{trigger} friend={FriendTag(key)} state={state} status={presence} result={result}");
+                    LogPresence($"{trigger} friend={FriendTag(key)} state={state} heartbeat={heartbeat} result={result}");
                 }
                 if (!playing) continue;
 
-                SteamFriends.RequestUserInformation(id, false);
-                AddFriend(id, SteamFriends.GetFriendPersonaName(id), false, changedId);
+                _nextExpiryAt = Mathf.Min(_nextExpiryAt, Time.unscaledTime + remaining);
+                AddFriend(id, SteamFriends.GetFriendPersonaName(id), false, fullRefresh || key == changedId);
             }
 
             var reason = count < 0 ? "listUnavailable" : scanned < count ? "collectionLimit" : "notInList";
             foreach (var key in _unseenForLog)
                 LogPresence($"Refresh friend={FriendTag(key)} result=removed reason={reason}");
-            if (source != null && !targetSeen)
+            if (changedId != 0 && source != null && !targetSeen)
             {
                 if (changedId == localId.m_SteamID) LogPresence($"{source} target=self");
                 else LogPresence($"{source} friend={FriendTag(changedId)} result=notScanned reason={reason}");
             }
 
             var playingCount = _collected.Count - 1; // 不含自己，测试好友在扫描后才追加。
-            if (changedId == 0 || previousCount != playingCount)
-                LogPresence($"Refresh scanned={scanned}/{count} online={onlineCount} statusEmpty={emptyStatusCount}" +
+            if (fullRefresh || previousCount != playingCount)
+                LogPresence($"Refresh scanned={scanned}/{count} online={onlineCount} heartbeatEmpty={emptyHeartbeatCount}" +
                             $" playing={previousCount}->{playingCount} limited={scanned < count}");
         }
 
-        void AddFriend(CSteamID id, string name, bool isLocal, ulong changedId)
+        void AddFriend(CSteamID id, string name, bool isLocal, bool refreshAvatar)
         {
             var key = id.m_SteamID;
             name = string.IsNullOrEmpty(name) ? "好友" : name;
-            // Steam 事件带有目标 ID。顺序和资料都没变的其他好友无需重复查询头像。
-            if (changedId != 0 && key != changedId && _collected.Count < _visible.Count)
+            // 心跳续期和其他好友的状态事件无需重复查询头像。
+            if (!refreshAvatar && _collected.Count < _visible.Count)
             {
                 var current = _visible[_collected.Count];
                 if (current.SteamId == key && current.Name == name && current.IsLocal == isLocal)
@@ -294,6 +344,7 @@ namespace CrazyChat.Overlay
                 }
             }
 
+            if (!isLocal) SteamFriends.RequestUserInformation(id, false);
             _collected.Add(new PlayingFriend
             {
                 SteamId = key,
@@ -364,7 +415,7 @@ namespace CrazyChat.Overlay
                 LogPresence("SteamServersConnected_t skipped=accountUnavailable");
                 return;
             }
-            PublishRunningStatus("SteamServersConnected_t");
+            PublishHeartbeat("SteamServersConnected_t");
             Refresh();
             // 重连后名单可能完全没变，桌上的好友仍需重新协商 A/B 版本。
             SteamConnected?.Invoke();
@@ -377,7 +428,7 @@ namespace CrazyChat.Overlay
 
         void OnPersonaStateChange(PersonaStateChange_t ev)
         {
-            const EPersonaChange presenceFlags = EPersonaChange.k_EPersonaChangeGamePlayed |
+            const EPersonaChange presenceFlags = EPersonaChange.k_EPersonaChangeRelationshipChanged |
                                                 EPersonaChange.k_EPersonaChangeComeOnline |
                                                 EPersonaChange.k_EPersonaChangeGoneOffline;
             if ((ev.m_nChangeFlags & (presenceFlags | EPersonaChange.k_EPersonaChangeName |
@@ -396,10 +447,20 @@ namespace CrazyChat.Overlay
 
         void OnRichPresenceUpdate(FriendRichPresenceUpdate_t ev)
         {
-            if (ev.m_nAppID == SteamUtils.GetAppID())
-                RefreshFriends(ev.m_steamIDFriend.m_SteamID, "FriendRichPresenceUpdate_t");
-            else
-                LogPresence($"FriendRichPresenceUpdate_t friend={FriendTag(ev.m_steamIDFriend.m_SteamID)} ignored=otherApp");
+            if (!OverlayCloudFiles.IsCurrentAccount || ev.m_nAppID != SteamUtils.GetAppID() ||
+                ev.m_steamIDFriend == SteamUser.GetSteamID()) return;
+
+            // 普通续期不触发全表扫描。名单的定时复查会按新时间戳延后过期时间。
+            var id = ev.m_steamIDFriend;
+            var fresh = ReadHeartbeat(id, SteamUtils.GetServerRealTime(), out _) > 0;
+            var listed = false;
+            foreach (var friend in _visible)
+            {
+                if (friend.SteamId != id.m_SteamID) continue;
+                listed = true;
+                break;
+            }
+            if (fresh != listed) RefreshFriends(id.m_SteamID, "FriendRichPresenceUpdate_t");
         }
 #endif
 
